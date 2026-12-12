@@ -1,0 +1,294 @@
+# The `prism` command line: an applet on Fluxor's applet verbs. Each verb is its
+# own graph; options become the graph's params. Install it, then run:
+#   fluxor build packaging/applet/prism/workload.toml
+#   fluxor install prism --link ~/.local/bin
+#   prism logo.svg -o logo.png
+#   prism page.html --font "$PWD/fonts/font.ttf" -o page.png
+#   prism check menu.html
+#   prism compile page.html -o page.doc
+# `prism <verb> --help` lists the options; `--print-graph` prints the graph a
+# command runs without running it.
+#
+# --font is a repeatable `file` option (`multiple`): each one given is a
+# font baked at launch into its own glyph pack, and absent it binds an empty
+# list, so one graph per verb serves no font and any number of them
+# (Fluxor's list params; the packs reach prism_compile and prism_cli as
+# `font_packs`). `view` keeps one --font, a string (`none.none`: none),
+# whose extension (--font-type) chooses its graph with or without the font:
+# its session takes `fonts` only as a single asset. Render's -o defaults to
+# `{stem}.png`, so -f defaults from it; prism_cli reads that value as "not
+# given" (<stem>.<format>).
+#
+# Implementations: one per value of the selecting options a graph serves,
+# because a `when` names one value per key, and `fluxor publish` checks each
+# one. The net graphs are chosen three ways each (an http URL, an https URL,
+# a file with --net: `--source` is the operand's scheme), view-font.linux.yaml
+# four (ttf, otf, woff, woff2); every other graph once.
+[workload]
+name = "prism"
+version = "0.1.0"
+role = "cli"
+default_verb = "render"
+
+[[verb]]
+name = "render"
+summary = "Render a document to PNG, PPM, PAM, RGBA or SRF"
+operand = [{ name = "input", type = "file", required = true, example = "sample/page.svg", urls = ["http", "https"], param = "input", description = "The document: a path, or an http(s) URL (fetched through the loader, as --net fetches what it names)" }]
+option = [
+  { long = "output", short = "o", aliases = ["out"], type = "string", default = "{stem}.png", param = "output", description = "The file to write (`-`: stdout). {stem}, {n}, {index}, {scale}, {frame}, {page} and an --each column {name} expand. Default: <stem>.<format>" },
+  { long = "format", short = "f", type = "string", values = ["png", "ppm", "pam", "rgba", "srf"], default = "png", default_from = { option = "output", by = "extension" }, param = "format", description = "The output format; from -o's extension when not given" },
+  { long = "width", short = "w", type = "integer", default = 0, min = 0, max = 16384, param = "width", description = "Viewport width in CSS px (0: HTML 1280, an SVG document its own)" },
+  { long = "height", short = "h", type = "string", default = "", param = "height", description = "Viewport height in CSS px, or `auto`: as tall as the content (the default)" },
+  { long = "scale", type = "string", default = "1", param = "scale", description = "Device pixel ratios in eighths, comma-separated: one frame each (1, 1.25, 1.5, 2, ...)" },
+  { long = "pixels", type = "string", values = ["rgba8", "rgb565"], default = "rgba8", param = "pixels", description = "The raster format of PNG and SRF frames (rgb565: the panel's)" },
+  { long = "type", short = "t", type = "string", values = ["auto", "html", "svg"], default = "auto", param = "doc_type", description = "The document type (auto: an SVG document by its name; the front end sniffs)" },
+  { long = "model", type = "string", default = "", param = "model", description = "A JSON object bound to the model" },
+  { long = "each", type = "string", default = "", param = "each", description = "A CSV file: one output per record, its header names the bindings" },
+  { long = "time", type = "string", default = "", param = "time", description = "Times on the document timeline, comma-separated (`1.5s`, `250ms`): a frame each, its animations started at 0" },
+  { long = "frames", type = "integer", default = 0, min = 0, max = 1024, param = "frames", description = "A frame sequence: frame n at n / --fps seconds, each named by {frame} (raw formats)" },
+  { long = "fps", type = "integer", default = 30, min = 1, max = 1000, param = "fps", description = "Frames a second for --frames" },
+  { long = "scroll", type = "string", default = "", param = "scroll", description = "Scroll offsets in CSS px (with --height; clamped to the content, and snapped where it snaps): `y` or `x,y` (the viewport), `<name>=y` or `<name>=x,y` (a container by its `data-scroll` name or `#id`), separated by spaces" },
+  { long = "events", type = "string", default = "", param = "events", description = "A script of input (click, drag, wheel, pad, key, time, scroll, capture): a frame each capture, or one after the last action" },
+  { long = "commands", type = "string", default = "", param = "commands", description = "`-`: write the commands --events made the document send to stdout, a JSON line each" },
+  { long = "pages", type = "string", default = "", param = "pages", description = "Lay the document out in pages, as the reference browser prints it: `letter` (8.5 x 11 in, 0.5 in margins) or `WxH+M` CSS px, unless `@page` sets them; a frame each page, named by {page}" },
+  { long = "font", type = "file", multiple = true, param = "fonts", description = "A font file the document's @font-face rules name, baked at launch" },
+  { long = "font-sizes", type = "string", default = "16", param = "font_sizes", description = "The CSS px sizes the font is baked at, comma-separated" },
+  { long = "profile", type = "string", values = ["interactive", "panel"], default = "interactive", selects = true, description = "The tier profile: `panel` draws the frame a panel graph draws on the chip, its RGB565 pixels" },
+  { long = "source", type = "string", values = ["file", "http", "https"], default = "file", default_from = { option = "input", by = "scheme" }, selects = true, description = "Where the document is read from, from <input>: a file, or an http(s) URL (which implies --net)" },
+  { long = "net", type = "boolean", default = false, selects = true, description = "Fetch the document's http(s) URLs (stylesheets, pictures, fonts) through the loader; without it they are refused" },
+  { long = "allow", type = "string", default = "", param = "allow", description = "With --net: the origins the run may fetch, comma-separated `scheme://host[:port]` (default: any)" },
+  { long = "trust", type = "string", default = "system", param = "trust", description = "With --net: the https trust anchors, `system` or a certificate file (PEM or DER)" },
+]
+
+[[verb]]
+name = "check"
+summary = "Compile a document and report its diagnostics (exit 1 when refused)"
+operand = [{ name = "input", type = "file", required = true, example = "sample/page.svg", urls = ["http", "https"], param = "input", description = "The document: a path, or an http(s) URL (fetched through the loader, as --net fetches what it names)" }]
+option = [
+  { long = "width", short = "w", type = "integer", default = 0, min = 0, max = 16384, param = "width", description = "Viewport width in CSS px (0: HTML 1280, an SVG document its own)" },
+  { long = "height", short = "h", type = "string", default = "", param = "height", description = "Viewport height in CSS px, or `auto`: as tall as the content (the default)" },
+  { long = "scale", type = "string", default = "1", param = "scale", description = "Device pixel ratios in eighths, comma-separated: one frame each (1, 1.25, 1.5, 2, ...)" },
+  { long = "type", short = "t", type = "string", values = ["auto", "html", "svg"], default = "auto", param = "doc_type", description = "The document type (auto: an SVG document by its name; the front end sniffs)" },
+  { long = "font", type = "file", multiple = true, param = "fonts", description = "A font file the document's @font-face rules name, baked at launch" },
+  { long = "font-sizes", type = "string", default = "16", param = "font_sizes", description = "The CSS px sizes the font is baked at, comma-separated" },
+  { long = "source", type = "string", values = ["file", "http", "https"], default = "file", default_from = { option = "input", by = "scheme" }, selects = true, description = "Where the document is read from, from <input>: a file, or an http(s) URL (which implies --net)" },
+  { long = "net", type = "boolean", default = false, selects = true, description = "Fetch the document's http(s) URLs (stylesheets, pictures, fonts) through the loader; without it they are refused" },
+  { long = "allow", type = "string", default = "", param = "allow", description = "With --net: the origins the run may fetch, comma-separated `scheme://host[:port]` (default: any)" },
+  { long = "trust", type = "string", default = "system", param = "trust", description = "With --net: the https trust anchors, `system` or a certificate file (PEM or DER)" },
+]
+
+[[verb]]
+name = "compile"
+summary = "Compile a document into its document image (PDI)"
+operand = [{ name = "input", type = "file", required = true, example = "sample/page.svg", urls = ["http", "https"], param = "input", description = "The document: a path, or an http(s) URL (fetched through the loader, as --net fetches what it names)" }]
+option = [
+  { long = "output", short = "o", aliases = ["out"], type = "string", default = "", param = "output", description = "The file to write (`-`: stdout). {stem}, {n}, {index}, {scale} and an --each column {name} expand. Default: <stem>.doc" },
+  { long = "width", short = "w", type = "integer", default = 0, min = 0, max = 16384, param = "width", description = "Viewport width in CSS px (0: HTML 1280, an SVG document its own)" },
+  { long = "height", short = "h", type = "string", default = "", param = "height", description = "Viewport height in CSS px, or `auto`: as tall as the content (the default)" },
+  { long = "scale", type = "string", default = "1", param = "scale", description = "Device pixel ratios in eighths, comma-separated: one frame each (1, 1.25, 1.5, 2, ...)" },
+  { long = "type", short = "t", type = "string", values = ["auto", "html", "svg"], default = "auto", param = "doc_type", description = "The document type (auto: an SVG document by its name; the front end sniffs)" },
+  { long = "font", type = "file", multiple = true, param = "fonts", description = "A font file the document's @font-face rules name, baked at launch" },
+  { long = "font-sizes", type = "string", default = "16", param = "font_sizes", description = "The CSS px sizes the font is baked at, comma-separated" },
+  { long = "source", type = "string", values = ["file", "http", "https"], default = "file", default_from = { option = "input", by = "scheme" }, selects = true, description = "Where the document is read from, from <input>: a file, or an http(s) URL (which implies --net)" },
+  { long = "net", type = "boolean", default = false, selects = true, description = "Fetch the document's http(s) URLs (stylesheets, pictures, fonts) through the loader; without it they are refused" },
+  { long = "allow", type = "string", default = "", param = "allow", description = "With --net: the origins the run may fetch, comma-separated `scheme://host[:port]` (default: any)" },
+  { long = "trust", type = "string", default = "system", param = "trust", description = "With --net: the https trust anchors, `system` or a certificate file (PEM or DER)" },
+]
+
+[[verb]]
+name = "inspect"
+summary = "Lay a document out and write what it became: `layout`, the box tree as JSON"
+operand = [
+  { name = "what", type = "string", required = true, values = ["layout"], selects = true, example = "layout", description = "What to inspect: `layout` (a11y and draw are not offered yet)" },
+  { name = "input", type = "file", required = true, example = "sample/page.svg", urls = ["http", "https"], param = "input", description = "The document: a path, or an http(s) URL (fetched through the loader, as --net fetches what it names)" },
+]
+option = [
+  { long = "output", short = "o", aliases = ["out"], type = "string", default = "-", param = "output", description = "The file to write (`-`, the default: stdout)" },
+  { long = "width", short = "w", type = "integer", default = 0, min = 0, max = 16384, param = "width", description = "Viewport width in CSS px (0: HTML 1280, an SVG document its own)" },
+  { long = "height", short = "h", type = "string", default = "", param = "height", description = "Viewport height in CSS px, or `auto`: as tall as the content (the default)" },
+  { long = "scale", type = "string", default = "1", param = "scale", description = "The device pixel ratio in eighths (1, 1.25, 1.5, 2, ...)" },
+  { long = "type", short = "t", type = "string", values = ["auto", "html", "svg"], default = "auto", param = "doc_type", description = "The document type (auto: an SVG document by its name; the front end sniffs)" },
+  { long = "model", type = "string", default = "", param = "model", description = "A JSON object bound to the model" },
+  { long = "time", type = "string", default = "", param = "time", description = "The time on the document timeline (`1.5s`, `250ms`)" },
+  { long = "scroll", type = "string", default = "", param = "scroll", description = "Scroll offsets in CSS px: `y` or `x,y` (the viewport), `<name>=y` or `<name>=x,y` (a container by its `data-scroll` name or `#id`), separated by spaces" },
+  { long = "font", type = "file", multiple = true, param = "fonts", description = "A font file the document's @font-face rules name, baked at launch" },
+  { long = "font-sizes", type = "string", default = "16", param = "font_sizes", description = "The CSS px sizes the font is baked at, comma-separated" },
+  { long = "source", type = "string", values = ["file", "http", "https"], default = "file", default_from = { option = "input", by = "scheme" }, selects = true, description = "Where the document is read from, from <input>: a file, or an http(s) URL (which implies --net)" },
+  { long = "net", type = "boolean", default = false, selects = true, description = "Fetch the document's http(s) URLs (stylesheets, pictures, fonts) through the loader; without it they are refused" },
+  { long = "allow", type = "string", default = "", param = "allow", description = "With --net: the origins the run may fetch, comma-separated `scheme://host[:port]` (default: any)" },
+  { long = "trust", type = "string", default = "system", param = "trust", description = "With --net: the https trust anchors, `system` or a certificate file (PEM or DER)" },
+]
+
+[[verb]]
+name = "view"
+summary = "Show a document live in a desktop window, with pointer, keys and text input"
+operand = [{ name = "input", type = "file", required = true, example = "sample/page.svg", param = "input", description = "The document" }]
+option = [
+  { long = "width", short = "w", type = "integer", default = 1280, min = 1, max = 4096, param = "view_width", description = "The window's first width in CSS px" },
+  { long = "height", short = "h", type = "integer", default = 800, min = 1, max = 4096, param = "view_height", description = "The window's first height in CSS px" },
+  { long = "scale", type = "string", default = "1", param = "scale", description = "The device pixel ratio the font is baked at, in eighths (with --font)" },
+  { long = "display", type = "string", values = ["window", "file", "null"], default = "window", param = "display", description = "Where frames go: a window, PPM files (--frames-path; for a host with no window system), or nowhere" },
+  { long = "frames-path", type = "string", default = "./prism-view-%04d.ppm", param = "frames_path", description = "With --display file: each frame's PPM, %04d its number" },
+  { long = "font", type = "string", default = "none.none", param = "font", description = "The font file the document's @font-face names (an absolute path), baked at launch" },
+  { long = "font-sizes", type = "string", default = "16", param = "font_sizes", description = "The CSS px sizes the font is baked at, comma-separated" },
+  { long = "font-type", type = "string", values = ["none", "ttf", "otf", "woff", "woff2"], default = "none", default_from = { option = "font", by = "extension" }, selects = true, description = "The font's format, from --font's extension" },
+]
+
+[[verb]]
+name = "diff"
+summary = "Compare two PNG files pixel for pixel: how many differ, by how much, where (exit 1 when any do)"
+operand = [
+  { name = "a", type = "file", required = true, example = "sample/page.png", param = "first", description = "The first PNG" },
+  { name = "b", type = "file", required = true, example = "sample/page.png", param = "other", description = "The second PNG (a golden)" },
+]
+option = [
+  { long = "output", short = "o", aliases = ["out"], type = "string", default = "", param = "delta", description = "A delta PNG: the pixels that differ red, the rest the second file's at a third (`-`: stdout)" },
+  { long = "threshold", type = "integer", default = 0, min = 0, max = 255, param = "threshold", description = "The largest difference in a channel that is no difference" },
+]
+
+[[implementation]]
+target = "linux"
+verb = "diff"
+graph = "diff.linux.yaml"
+
+# An http(s) URL input: the net graph, whose front end reads the
+# document through its own loader; --net is implied.
+[[implementation]]
+target = "linux"
+verb = "render"
+when = { source = "http", profile = "interactive" }
+graph = "render-net.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "render"
+when = { source = "https", profile = "interactive" }
+graph = "render-net.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "render"
+when = { source = "file", net = false, profile = "interactive" }
+graph = "render.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "render"
+when = { source = "file", net = false, profile = "panel" }
+graph = "render.panel.linux.yaml"
+
+# --net: the loader wired, interactive only (the panel graph's
+# chip has no network to mirror).
+[[implementation]]
+target = "linux"
+verb = "render"
+when = { source = "file", net = true, profile = "interactive" }
+graph = "render-net.linux.yaml"
+
+# An http(s) URL input: the net graph, whose front end reads the
+# document through its own loader; --net is implied.
+[[implementation]]
+target = "linux"
+verb = "check"
+when = { source = "http" }
+graph = "check-net.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "check"
+when = { source = "https" }
+graph = "check-net.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "check"
+when = { source = "file", net = false }
+graph = "check.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "check"
+when = { source = "file", net = true }
+graph = "check-net.linux.yaml"
+
+# An http(s) URL input: the net graph, whose front end reads the
+# document through its own loader; --net is implied.
+[[implementation]]
+target = "linux"
+verb = "compile"
+when = { source = "http" }
+graph = "compile-net.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "compile"
+when = { source = "https" }
+graph = "compile-net.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "compile"
+when = { source = "file", net = false }
+graph = "compile.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "compile"
+when = { source = "file", net = true }
+graph = "compile-net.linux.yaml"
+
+# An http(s) URL input: the net graph, whose front end reads the
+# document through its own loader; --net is implied.
+[[implementation]]
+target = "linux"
+verb = "inspect"
+when = { source = "http", what = "layout" }
+graph = "inspect-net.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "inspect"
+when = { source = "https", what = "layout" }
+graph = "inspect-net.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "inspect"
+when = { source = "file", net = false, what = "layout" }
+graph = "inspect.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "inspect"
+when = { source = "file", net = true, what = "layout" }
+graph = "inspect-net.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "view"
+when = { font-type = "none" }
+graph = "view.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "view"
+when = { font-type = "ttf" }
+graph = "view-font.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "view"
+when = { font-type = "otf" }
+graph = "view-font.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "view"
+when = { font-type = "woff" }
+graph = "view-font.linux.yaml"
+
+[[implementation]]
+target = "linux"
+verb = "view"
+when = { font-type = "woff2" }
+graph = "view-font.linux.yaml"

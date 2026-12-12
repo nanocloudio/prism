@@ -1,0 +1,51 @@
+# The file server of Prism's browser scenarios: what `fluxor run`
+# serves a scenario's page from, with the path a browser graph's loaders
+# reach any origin through.
+#
+# Fits the `file_server` interface the synthesised scenario host includes as
+# `@file_server`, as Wave's `wave_files` does and with the same module: `port`
+# to listen on, `root` the absolute directory served (a GET for `/p` serves
+# `root/p`, following symbolic links; a directory its `index.html`; the content
+# type from the extension), and the `net_in` / `net_out` pair to the platform's
+# network.
+#
+# One more route: `/.prism/relay/` is relayed, byte for byte, to `relay`
+# (default 127.0.0.1:9881), where a scenario that loads pages by URL runs
+# `prism_relay`. A browser holds a page's `fetch()` to its same-origin policy;
+# on this path a browser graph's loader asks the page's own origin,
+# and the relay asks the page's. With no relay running the route answers 502;
+# the relay answers only for the origins its run grants.
+stack: prism_files
+version: 0.1.0
+
+params:
+  port:
+    type: integer
+    required: true
+    min: 1
+    max: 65535
+    example: 9876
+  root:
+    type: string
+    required: true
+    example: /srv/www
+  relay:
+    type: string
+    default: "127.0.0.1:9881"
+    description: Where `/.prism/relay/` is relayed to (`ip:port`)
+
+exports:
+  net_in: http.net_in
+  net_out: http.net_out
+
+modules:
+  - name: http
+    port: ${param:port}
+    # The platform network below is kernel TCP: whole buffers, not one MSS.
+    host_tcp: 1
+    # Every path no route takes, served from the root (the `full`
+    # variant's `fs_root`).
+    fs_root: ${param:root}
+    routes:
+      - path: "/.prism/relay/"
+        proxy: ${param:relay}

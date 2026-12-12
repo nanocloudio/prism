@@ -1,0 +1,76 @@
+version = "0.1.0"
+hardware_targets = ["wasm", "bcm2712", "linux", "rp2350"]
+
+# Plays a document's media elements: the session
+# asks on its `media` output, this module reads each element's source into
+# a decoder (Spectra's `codec`), forwards the decoder's PCM to a sink while
+# the element plays, and reports each element's state, stream time and
+# duration back on `state` (modules/common/media.rs). One decoder, one
+# stream: one element plays at a time.
+#
+# With no decoder wired (`encoded` unwired) it plays a WAV itself: linear
+# PCM needs no decoding, so its samples go to the sink as they are.
+#
+# Params: sources, each media source's file in the document's source order
+# (each element's `src`, or its `<source>` children, element by element;
+# comma-separated, eight at most; `${asset:<name>}` for built assets: files
+# on Linux, `asset://<name>` in the browser, read in place on a
+# microcontroller). A source that cannot be opened, or that is not a WAV
+# with no decoder wired, is reported as an error when it is opened, so the
+# session tries the element's next candidate (HTML's resource selection);
+# sample_rate and channels, the 16-bit PCM the decoder sends (48000, 2),
+# which time the stream.
+
+# Reads the sources through the FS contract, or in place where the node
+# image keeps them (a microcontroller).
+[[resources]]
+requires_contract = "fs"
+access = "read"
+optional = true
+
+# in[0]: the session's `media` requests.
+[[ports]]
+name = "requests"
+direction = "input"
+content_type = "FmpMessage"
+required = true
+
+# in[1]: the decoder's PCM (`codec.audio`).
+[[ports]]
+name = "pcm"
+direction = "input"
+content_type = "AudioSample"
+required = false
+
+# out[0]: the playing element's source bytes, for the decoder's `encoded`
+# input; a hang-up ends each stream, and the next waits for the decoder to
+# take it. Unwired, there is no decoder: a WAV's samples go to the sink as
+# they are, and nothing else plays.
+[[ports]]
+name = "encoded"
+direction = "output"
+content_type = "OctetStream"
+required = false
+max_record = 2048
+
+# out[1]: PCM for the sink, while the element plays (zeros while muted).
+[[ports]]
+name = "audio"
+direction = "output"
+content_type = "AudioSample"
+required = false
+max_record = 2048
+
+# out[2]: `media.state` reports for the session's `media_state`.
+[[ports]]
+name = "state"
+direction = "output"
+content_type = "FmpMessage"
+required = false
+
+[observability]
+exempt = "app-plane module; the audio path is observed at the sink"
+
+[[params]]
+name = "sources"
+asset = true

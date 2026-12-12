@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="372" viewBox="0 0 920 372" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
+  <title id="t">From a document to pixels</title>
+  <desc id="d">Six stages left to right. Documents (HTML and CSS, SVG, Markdown) go through front ends (prism_svgdoc, prism_markdown) to the compiler (prism_compile), which writes a document image. The image is the seam: everything to its left runs on a build host or beside the session, everything to its right runs on the device. The session (prism_session) instantiates the image with the application's model, lays it out and paints it, and sends the result to a sink: a panel driver as a draw list, a canvas as rasterised bands, or a PNG file. A loader supplies stylesheets, images and fonts within the graph's grant. Glyph packs baked from font files are named by the image. On the interactive tier the session can ask the compiler for a new image while it runs, shown as a dashed line.</desc>
+
+  <style>
+    .band  { fill: #7d8590; font-size: 11px; letter-spacing: 2.2px; text-anchor: middle; }
+    .lab   { fill: #7d8590; font-size: 11px; letter-spacing: 2.2px; text-anchor: start; }
+    .name  { fill: #77808b; font-size: 14px; font-weight: 600; letter-spacing: .5px; text-anchor: middle; }
+    .sub   { fill: #7d8590; font-size: 11.5px; text-anchor: middle; }
+    .note  { fill: #7d8590; font-size: 12px; text-anchor: middle; }
+    .box   { fill: #8b949e; fill-opacity: .10; stroke: #8b949e; stroke-opacity: .5; }
+    .plat  { fill: none; stroke: #8b949e; stroke-opacity: .55; stroke-dasharray: 4 3; }
+    .wire  { stroke: #8b949e; stroke-opacity: .65; fill: none; stroke-width: 1.4; }
+    .live  { stroke: #5b8def; stroke-opacity: .75; fill: none; stroke-width: 1.4; stroke-dasharray: 5 4; }
+    .rule  { stroke: #8b949e; stroke-opacity: .28; }
+    .core  { fill: #5b8def; fill-opacity: .12; stroke: #5b8def; stroke-opacity: .55; }
+    .corename { fill: #4a7fc1; font-size: 14px; font-weight: 600; letter-spacing: .5px; text-anchor: middle; }
+    .mono  { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .head  { fill: #77808b; font-size: 12.5px; font-weight: 600; text-anchor: middle; }
+    .cell  { fill: #7d8590; font-size: 12.5px; text-anchor: middle; }
+    .key   { fill: #7d8590; font-size: 12px; text-anchor: start; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 z" fill="#8b949e" fill-opacity=".8"/></marker>
+    <marker id="as" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" fill="#8b949e" fill-opacity=".8"/></marker>
+    <marker id="al" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 z" fill="#5b8def" fill-opacity=".85"/></marker>
+    <marker id="als" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" fill="#5b8def" fill-opacity=".85"/></marker>
+  </defs>
+
+  <text class="band" x="232" y="38">COMPILE · A BUILD HOST, OR BESIDE THE SESSION</text>
+  <line class="rule" x1="18" y1="50" x2="446" y2="50"/>
+  <text class="band" x="690" y="38">RUN · ON THE DEVICE</text>
+  <line class="rule" x1="474" y1="50" x2="902" y2="50"/>
+  <rect class="box" x="18" y="92" width="124" height="78" rx="6"/>
+  <text class="name" x="80.0" y="119.0">DOCUMENTS</text>
+  <text class="sub" x="80.0" y="137.0">HTML + CSS</text>
+  <text class="sub" x="80.0" y="153.0">SVG · Markdown</text>
+  <rect class="box" x="170" y="92" width="124" height="78" rx="6"/>
+  <text class="name" x="232.0" y="119.0">FRONT ENDS</text>
+  <text class="sub" x="232.0" y="137.0">prism_svgdoc</text>
+  <text class="sub" x="232.0" y="153.0">prism_markdown</text>
+  <rect class="core" x="322" y="92" width="124" height="78" rx="6"/>
+  <text class="corename" x="384.0" y="128.0">COMPILER</text>
+  <text class="sub" x="384.0" y="146.0">prism_compile</text>
+  <rect class="box" x="474" y="92" width="124" height="78" rx="6"/>
+  <text class="name" x="536.0" y="119.0">IMAGE</text>
+  <text class="sub" x="536.0" y="137.0">flat, read in place</text>
+  <text class="sub" x="536.0" y="153.0">names its profile</text>
+  <rect class="core" x="626" y="92" width="124" height="78" rx="6"/>
+  <text class="corename" x="688.0" y="128.0">SESSION</text>
+  <text class="sub" x="688.0" y="146.0">prism_session</text>
+  <rect class="box" x="778" y="92" width="124" height="78" rx="6"/>
+  <text class="name" x="840.0" y="119.0">SINK</text>
+  <text class="sub" x="840.0" y="137.0">panel · canvas</text>
+  <text class="sub" x="840.0" y="153.0">PNG · window</text>
+  <path class="wire" d="M142 131.0 L170 131.0" marker-end="url(#a)"/>
+  <path class="wire" d="M294 131.0 L322 131.0" marker-end="url(#a)"/>
+  <path class="wire" d="M446 131.0 L474 131.0" marker-end="url(#a)"/>
+  <path class="wire" d="M598 131.0 L626 131.0" marker-end="url(#a)"/>
+  <path class="wire" d="M750 131.0 L778 131.0" marker-end="url(#a)"/>
+  <path class="live" d="M688.0 92 L688.0 76 L384.0 76 L384.0 92" marker-end="url(#al)"/>
+  <text class="note" x="536.0" y="66">interactive tier: a document compiled while running</text>
+  <rect class="box" x="18" y="214" width="428" height="58" rx="6"/>
+  <text class="name" x="232.0" y="240.0">PRISM_LOADER</text>
+  <text class="sub" x="232.0" y="258.0">stylesheets, images and fonts a document names, read within the graph's grant</text>
+  <path class="wire" d="M232 214 L232 170" marker-end="url(#a)"/>
+  <path class="wire" d="M384 214 L384 170" marker-end="url(#a)"/>
+  <rect class="box" x="474" y="214" width="124" height="58" rx="6"/>
+  <text class="name" x="536.0" y="240.0">GLYPH PACKS</text>
+  <text class="sub" x="536.0" y="258.0">baked from fonts</text>
+  <path class="wire" d="M536.0 214 L536.0 170" marker-end="url(#a)"/>
+  <rect class="box" x="626" y="214" width="124" height="58" rx="6"/>
+  <text class="name" x="688.0" y="240.0">APPLICATION</text>
+  <text class="sub" x="688.0" y="258.0">model · commands</text>
+  <path class="wire" d="M688.0 214 L688.0 170" marker-end="url(#a)" marker-start="url(#as)"/>
+  <text class="note" x="460" y="320">The image is the seam. It records the tier it was compiled for, and a session admits it only if that tier fits.</text>
+  <text class="note" x="460" y="340">Everything left of it can run on a build host and ship as bytes; everything right of it fits the device.</text>
+</svg>

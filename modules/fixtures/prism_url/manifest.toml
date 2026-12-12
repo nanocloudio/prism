@@ -1,0 +1,34 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# URL parsing oracle: reads a batch
+# of WPT `url/resources/urltestdata.json` cases on `cases_in` (stdin in its
+# CLI graph), a record each (base, input), and answers, in order, what the
+# loader makes of each with the URL parsing in modules/common/resource.rs
+# (`url_preprocess`, `resolve`, `http_authority`, `http_target`, in
+# prism_loader's order), then what the compiler hands the loader for it as
+# a reference in a file fetched over http(s). Then the exit code on `exit`,
+# and it finishes. The driver writes the batch and compares
+# each answer with the URL Standard's serialisation.
+
+[[ports]]
+name = "cases_in"
+direction = "input"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "report"
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "exit"
+index = 1
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+[observability]
+exempt = "conformance fixture: its answer stream and exit port are the recorded evidence"

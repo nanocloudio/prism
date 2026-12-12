@@ -1,0 +1,65 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# The tier profile is the build's variant: `interactive` (the
+# default) or `panel`, which a graph selects with `variant: panel`; the
+# profile's capacities and capabilities size and shape the module
+# (`modules/common/profile.rs`), never the CPU it is built for.
+[[variant]]
+name = "interactive"
+features = []
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel"]
+
+# Renders the session's frame for a fixed surface and writes it out once: the
+# SRF1 header followed by the RGB565 LE pixels, the same bytes prism_session
+# streams to a display sink. Then it finishes, so a CLI graph exits.
+#
+# Params (PIC schema via define_params!): width, height, size_class (0
+# compact, 1 regular, 2 expanded); the stand-in application's state: open
+# (album shown, plus one; 0 the grid), album and track (playing, plus one;
+# 0 none) and playing (0 or 1); and the node with a visible focus ring:
+# focus (verb index: 1 open, 2 play, 3 section, 4 back, 5 prev, 6 toggle,
+# 7 next; 0 none) and focus_arg; and scroll_albums, the album grid or
+# list's scroll offset in pixels (clamped as the session clamps it); scale,
+# the device pixel ratio; section, the sidebar entry; game, the game
+# running plus one (0 none); and scroll_root, the viewport's vertical scroll
+# offset in pixels (clamped likewise); format, the frame's raster format
+# (0 RGB565 LE, 1 RGBA8, named in the header's ninth byte), as the
+# session's `format`.
+
+# Reads the document image named by the `document` param through the FS
+# contract: a file on Linux, `asset://<name>` in the browser.
+[[resources]]
+requires_contract = "fs"
+access = "read"
+
+[[ports]]
+name = "frame"
+direction = "output"
+content_type = "OctetStream"
+
+[observability]
+exempt = "fixture: writes one frame and finishes"
+
+# Params that take built assets (`${asset:<name>}`): `asset://<name>` on Linux
+# and in a wasm bundle, read through the `fs` contract; a
+# program of the instance on a microcontroller, read in place.
+[[params]]
+name = "document"
+asset = true
+
+[[params]]
+name = "fonts"
+asset = true
+
+[[params]]
+name = "paths"
+asset = true
+
+[[params]]
+name = "pictures"
+asset = true

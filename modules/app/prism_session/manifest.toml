@@ -1,0 +1,381 @@
+version = "0.1.0"
+hardware_targets = ["wasm", "bcm2712", "linux", "rp2350"]
+
+# Built for size: the interactive session (then with the compiler in it,
+# Fluxor's rasteriser, the draw encoder) passed Fluxor's 512 KiB module
+# image at the default `-O` (526 KB on AArch64, 2026-11-28); at `s` it was
+# 418 KB, and the panel's Thumb build 166 KB. The compiler has since moved
+# to its own module (`prism_compile` as a service, 2026-12-01). Measured on the Pico 2 W at `s`: the panel
+# session's worst step (its first frame) is 14.6 ms of its 40 ms deadline.
+[build]
+opt_level = "z"
+
+# The tier profile is the build's variant: `interactive` (the
+# default) or `panel`, which a graph selects with `variant: panel`; the
+# profile's capacities and capabilities size and shape the module
+# (`modules/common/profile.rs`), never the CPU it is built for.
+#
+# Both build with `session`: the layout session alone, without the
+# compiler, whose character table has no Bidi_Class (`char_data.rs`; the
+# compiler resolves bidi levels, `document::N_LEVELS`).
+[[variant]]
+name = "interactive"
+features = ["session"]
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel", "session"]
+# The panel's draw consumer (`draw_raster`'s `panel` build) has no buffers
+# of the band: no groups (`opacity`), clip paths or masks.
+[variant.ports.draw.facts]
+ops = ["fill_rect", "fill_rrect", "border", "pixmap", "glyphs", "clip_rect", "res_ref", "surface", "fill_path", "stroke_path", "current_color", "transform", "alpha", "gradient_linear", "gradient_radial", "gradient_sweep"]
+
+# Prism document session. Instantiates a document image with the
+# application's model, lays it out against the surface the `SurfaceTraits`
+# authority reports, paints it into a draw list, rasterises the list band by
+# band, and streams each band as a `VideoRaster` region (RGB565, or RGBA8
+# by `format`) to a display sink.
+#
+# Params (PIC schema via define_params!): gamepad_id (below); document, the
+# path of the document image `prism_compile` made: a file on Linux,
+# `asset://<name>` in the browser (a graph writes `${asset:<name>}` for an
+# asset it builds through `@document_compiler`). Pointer and gamepad input
+# is hit-tested against the tree on screen. An activated node goes out on
+# `commands` as an FMP message: the verb its `data-command` names, with its
+# `data-arg` as a u16 LE payload when it has one. Frames are recomposed only
+# when the surface, a committed model or the focus ring changes.
+#
+# fonts: the glyph packs the document's text is drawn with,
+# comma-separated, in the order the document was compiled against (the
+# compiler's `fonts` param): files on Linux, `asset://<name>` in the browser
+# (`${asset:<name>}` for packs built through `@font_baker`). They are loaded
+# into the module's heap; a pack baked from another font file than the
+# document names is refused, and so is one in a format the variant does
+# not draw: `a1`, `a8` and `rgba8` everywhere, `picture` (colour glyphs
+# drawn as their pictures' layers) in the interactive variant. The RP2350 has no asset area yet, so
+# it draws no text.
+#
+# Documents compiled while running (a tier with the `compiles` capability):
+# with no `document` and `compile` and `compiled` wired, the session asks a
+# front end running beside it, `prism_compile` serving the graph, for its document over
+# `exchange`; the compiler compiles any document type it has (HTML, SVG
+# documents) and answers each restyle and edit on `style` with a new
+# image. A document compiled so may play media (`media`, below):
+# admission is by the `media` capability alone, and what the graph
+# plays is learnt in-band.
+#
+# roots, origins: what the graph's loader grants:
+# the same values as `prism_loader`'s, comma-separated absolute paths and
+# `scheme://host[:port]` origins. The document's static needs (the URLs
+# it names that load while it runs, which the compiler records) must lie
+# within them, or the session refuses the document, naming the capability
+# (`wasi:filesystem/types`, `wasi:http/outgoing-handler`) and the URL.
+# Deny by default: unset, no file and no origin is granted, and only a
+# document whose URLs need nothing (`data:`) or that names none is taken.
+# A root may name one file (`${asset:<name>}`), granting it alone, or part
+# of a directory asset (`${asset:<dir>}/<path>`, no trailing `/`),
+# granting the asset URLs under it: what a page read from an asset names
+# (`asset://<dir>/...`, resolved against the page's URL).
+
+# Reads the document image and the glyph packs through the FS contract, or
+# in place where the node image keeps them (a microcontroller, which has no
+# `fs`): optional.
+[[resources]]
+requires_contract = "fs"
+access = "read"
+optional = true
+
+# in[0]: surface traits (input::surface_traits, 24-byte records). Unwired
+# means the session renders at its default size.
+[[ports]]
+name = "traits"
+direction = "input"
+content_type = "SurfaceTraits"
+required = false
+
+# in[1]: pointer events (input::pointer, 16-byte records).
+[[ports]]
+name = "pointer"
+direction = "input"
+content_type = "PointerEvents"
+required = false
+
+# in[2]: directional navigation (input::gamepad, 16-byte records). D-pad
+# moves a visible focus ring, A activates.
+[[ports]]
+name = "nav"
+direction = "input"
+content_type = "GamepadEvents"
+required = false
+
+# in[3]: the application's model (FMP: model.int, model.text, model.count,
+# model.item, model.commit; see modules/common/model.rs), which the
+# document's bindings name. Unwired means an empty model.
+[[ports]]
+name = "model"
+direction = "input"
+content_type = "FmpMessage"
+required = false
+
+# in[4]: frames from a running source such as a game: `VideoRaster`
+# regions, each whole frame shown as the image `video`
+# (`<img data-image="video">`). in[8] `video1` is a second source for the
+# same image; each input keeps its own framing.
+[[ports]]
+name = "video0"
+direction = "input"
+content_type = "VideoRaster"
+required = false
+
+# in[5]: edits to a document compiled while the session runs (a tier with
+# `compiles`): FMP `document.style` (CSS), `document.html` (HTML) and
+# `document.open` (a path), from an editor or the application. Each
+# becomes a call to the compiler (`compile`), its payload streamed as the
+# request body, one call at a time (modules/common/front_end.rs).
+[[ports]]
+name = "style"
+direction = "input"
+content_type = "FmpMessage"
+required = false
+buffer_size = 65536
+
+# in[6]: text the platform's text machinery entered into a text field
+# (`<input data-text="key">`): `input::text` records, naming the field's
+# accessibility node or the focused field. A field edits at its end; its
+# value goes to the model and, as `text.value`, to the application.
+[[ports]]
+name = "text"
+direction = "input"
+content_type = "TextEvents"
+required = false
+
+# in[7]: what the accessibility mirror sends back (`accessibility`
+# actions): a press, a focus move, a request for the whole tree.
+[[ports]]
+name = "actions"
+direction = "input"
+content_type = "AccessibilityActions"
+required = false
+
+# in[8]: a second source for the image `video` (see in[4]).
+[[ports]]
+name = "video1"
+direction = "input"
+content_type = "VideoRaster"
+required = false
+
+# in[9]: key records (`input::key`): with a text field focused, the keys
+# that move its caret and selection (Left, Right, Home, End, Shift to
+# extend, Ctrl+A); a key whose effect came as text is left to `text`.
+# Elsewhere arrows move focus as the pad does, and Enter or Space
+# activates.
+[[ports]]
+name = "keys"
+direction = "input"
+content_type = "KeyEvents"
+required = false
+
+# in[10]: what plays the document's media elements reports (`media.state`,
+# modules/common/media.rs): each element's state, stream time and
+# duration, which the session keeps as the element's model values
+# (`<name>.time`, `.duration`, `.playing`, `.ended`, `.error`, `.clock`,
+# `.length`).
+[[ports]]
+name = "media_state"
+direction = "input"
+content_type = "FmpMessage"
+required = false
+
+# in[13]: the document timeline's clock: FMP
+# `clock.time`, the time in microseconds (u64 LE), from `prism_ticker` on
+# a live display, a sink's stream time, or fixed values in a test. CSS
+# animations and transitions (`modules/common/anim.rs`) run at the time it
+# gives; while one changes what is shown, each new time draws a frame.
+# Unwired, the timeline stays at 0. A profile without the `animations`
+# capability (the panel) reads nothing here. With the param `damage` set (a
+# display that keeps its frame, whose `regions` take `damage`), a frame the
+# timeline alone changed sends only the rows its animated boxes cover, now
+# and in the frame before, as `FLAG_DAMAGE` regions.
+[[ports]]
+name = "clock"
+index = 13
+direction = "input"
+content_type = "FmpMessage"
+required = false
+
+# out[0]: `VideoRaster` regions, a band each (the contract's header, then
+# its rows), tiling the frame, streamed in chunks under back-pressure. The
+# param `format` is their raster format, `rgb565` (LE, the default) or
+# `rgba8`, as `draw_raster`'s is: a graph whose display takes `rgba8` (the
+# browser canvas) sets it, and the frame keeps the rasteriser's 8 bits a
+# channel (a gradient then steps as the browser's does, not by RGB565's
+# 5 and 6 bits). The band buffer is the same: an RGBA8 band holds as many
+# rows as fit, at the widest frame half an RGB565 one's. Both formats are
+# declared (the composer cannot yet bind a set fact to an enum param), so
+# a graph sets `format` to one its display's `formats` names.
+[[ports]]
+name = "pixels"
+direction = "output"
+content_type = "VideoRaster"
+required = false
+[ports.facts]
+formats = ["rgb565", "rgba8"]
+regions = ["bands"]
+
+# out[1]: FMP command messages for whatever acts on them (a bank, a player).
+[[ports]]
+name = "commands"
+direction = "output"
+content_type = "FmpMessage"
+required = false
+
+# out[2]: an on-screen pad as a virtual gamepad:
+# input::gamepad records, MSG_CONNECTION as the pad appears and goes and
+# MSG_STATE as its buttons change, with id `gamepad_id` (param, default 3,
+# clear of physical pads). It fans in with any other gamepad.
+[[ports]]
+name = "gamepad"
+direction = "output"
+content_type = "GamepadEvents"
+required = false
+
+# out[3]: each frame as a draw list (`VideoDraw`): the strikes, images and
+# pictures it draws as stream resources, then its records. Wired, it is
+# what the session sends (a panel's driver, or `draw_raster`, draws it);
+# `pixels` is then not drawn. `draw_resource_bytes`, `draw_record_bytes`,
+# `draw_max_resources` (16 by default, what `draw_raster` and `st7701s`
+# hold), `draw_packs_held` and `draw_paths_held` (the consumer holds the
+# glyph packs, or the document's path pack, in place), `draw_pictures_held`
+# (the consumer holds the picture packs the document names, the compiler's
+# `emit: pictures` of a sprite, and draws `picture`: a picture an entry of
+# one draws is sent as that entry) and `draw_paths` (1
+# by default; 0 for a consumer whose `ops` lack `fill_path`, `stroke_path`
+# or `current_color`: every picture then goes as its pixmap) are the
+# consumer's limits. Pictures go as paths (their SVGs' shapes, drawn at the
+# consumer's resolution) while the ids allow; past that, as pixmaps.
+# Glyphs: coverage strikes (`a1`, `a8`) and colour bitmap
+# strikes (`rgba8`, CBDT) are sent as strike subsets, or referenced with
+# `draw_packs_held`; a colour face of pictures (`picture`, COLR, the
+# interactive variant only) has no strike to send and is always referenced
+# whole (`RES_REF` of the glyph pack, any ppem), so its consumer holds the
+# face's pack. The session takes glyph packs in the formats it draws
+# (`fonts.rs`, `GLYPH_FORMATS`) and refuses others as they load.
+[[ports]]
+name = "draw"
+direction = "output"
+content_type = "VideoDraw"
+required = false
+[ports.facts]
+ops = ["fill_rect", "fill_rrect", "border", "pixmap", "glyphs", "clip_rect", "res_ref", "surface", "fill_path", "stroke_path", "current_color", "transform", "layer", "alpha", "gradient_linear", "gradient_radial", "gradient_sweep", "clip_path"]
+pixmap_formats = ["rgba8", "rgb565"]
+glyph_formats = ["a1", "a8", "picture", "rgba8"]
+max_depth = 8
+max_resources = 16
+damage = ["full"]
+atomic = ["yes"]
+
+# out[4]: the accessibility tree of each frame laid out (`accessibility`):
+# a root, every control on screen (a button for a command's node, a text
+# box for a field, named by its text, bounded in surface fx), the focus.
+# Sent when it changes, or when the mirror asks.
+[[ports]]
+name = "a11y"
+direction = "output"
+content_type = "AccessibilityTree"
+required = false
+
+# out[5]: requests for the document's media elements (`<audio>`, `<video
+# src>`; modules/common/media.rs): `media.open` for each
+# element once the document is taken, then `media.play`, `media.pause` and
+# `media.restart` as the document's `media.*` commands and `autoplay` ask.
+# A decoder, mixer and sink play them (`prism_media`); the session never
+# decodes.
+[[ports]]
+name = "media"
+direction = "output"
+content_type = "FmpMessage"
+required = false
+
+# out[6] and in[11]: calls to the compiler serving the graph
+# (`prism_compile`'s `request_in` and `response_out`) on a tier with
+# `compiles`, over `exchange` with no binding
+# (modules/common/call.rs): `document.open` with no body once the glyph
+# packs are in, then one call for each edit on `style`. The image is the
+# answer's body (`application/vnd.nanocloud.prism.document-image`), taken
+# whole into a second buffer and swapped in between frames, the model,
+# scroll offsets and focus kept; a failure's outcome is logged with its
+# diagnostics (the body), and the document on screen stays. With both
+# wired and no `document`, the document comes from the compiler.
+[[ports]]
+name = "compile"
+index = 6
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[[ports]]
+name = "compiled"
+index = 11
+direction = "input"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 65536
+
+# out[7] and in[12]: calls to an image decoder (`exchange`, no
+# binding) for the document's raster images, on a tier that draws pixels
+# (the panel's driver draws its own). A document compiled with `images:
+# decode` names each PNG, JPEG, GIF or WebP `<img src>` as a resource;
+# once it is taken, each is read from the file its grant names (`roots`: a
+# directory's file, or one asset, `${asset:<name>}`, which in a browser
+# bundle grants and is the file of that name), in document order, one at a
+# time, and sent as a CALL whose `content-type` is the type its signature
+# sniffs as and whose `accept` asks for straight-alpha RGBA8. The answer,
+# one `VideoRaster` record at the image's natural size, is taken header
+# first (it sizes the pixels' block) and then whole, held on the heap (8
+# MiB of pixels for a document's images, eight images; an encoded image
+# up to 2 MiB) and drawn scaled into the image's box, bilinear (nearest
+# under `image-rendering: pixelated`). An image refused, too large, or
+# failing to decode is logged and draws nothing, as one not yet decoded.
+# Unwired, raster images are laid out and not drawn, which is logged. In
+# a browser `wasm_browser_image_codec` answers; on Linux and the panel,
+# Spectra's provider when it lands (its plan, P-B2).
+[[ports]]
+name = "decode"
+index = 7
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[[ports]]
+name = "decoded"
+index = 12
+direction = "input"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 65536
+
+[observability]
+exempt = "app-plane module; frame delivery is observed at the display sink"
+
+# Params that take built assets (`${asset:<name>}`): `asset://<name>` on Linux
+# and in a wasm bundle, read through the `fs` contract; a
+# program of the instance on a microcontroller, read in place.
+[[params]]
+name = "document"
+asset = true
+
+[[params]]
+name = "fonts"
+asset = true
+
+# A root may be an asset's file (`${asset:<name>}`): that file alone.
+[[params]]
+name = "roots"
+asset = true

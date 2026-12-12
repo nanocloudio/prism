@@ -1,0 +1,42 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "wasm", "linux"]
+
+# Built for size, as the document front end and the compiler are.
+[build]
+opt_level = "z"
+
+# Prism's Markdown front end: a front end bound by MIME type (`text/markdown`, the bound name
+# `front_text_markdown` under `[uses.stacks]`), not built into Prism. It
+# reads `input`, a Markdown file (UTF-8), turns it into the HTML CommonMark
+# 0.31.2 defines as its meaning, with GFM's tables, task list items,
+# strikethrough and extended autolinks (modules/common/markdown.rs), and
+# hands the compiler that HTML as a page on `front`
+# (modules/common/front_page.rs `PAGE`, `PAGE_HTML`): a document
+# `<!DOCTYPE html>` and the HTML as its body, which the compiler compiles
+# and the session renders as the reference browser renders it. The page is one line
+# (modules/common/html_page.rs) and carries a map from each block to its
+# line in the Markdown, so the compiler's diagnostics name the Markdown
+# file. A file that is not UTF-8, or holds more than the converter's
+# tables, is refused with its location.
+#
+# Wired in front of `prism_compile` in its own stack
+# (`packaging/stack/prism_markdown.yaml`); it runs once, at build time.
+
+[[resources]]
+requires_contract = "fs"
+access = "read"
+
+# out[0]: the verdict, to the compiler's `front`.
+[[ports]]
+name = "front"
+direction = "output"
+content_type = "OctetStream"
+required = true
+buffer_size = 65536
+
+[observability]
+exempt = "a front end of the compiler, whose every answer carries its own outcome"
+
+[[params]]
+name = "input"
+asset = true

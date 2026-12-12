@@ -1,0 +1,47 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# The tier profile is the build's variant: `interactive` (the
+# default) or `panel`, which a graph selects with `variant: panel`; the
+# profile's capacities and capabilities size and shape the module
+# (`modules/common/profile.rs`), never the CPU it is built for.
+[[variant]]
+name = "interactive"
+features = []
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel"]
+
+# Shapes lines of text with Prism's shaper (modules/common/shape.rs) in the
+# first glyph pack `fonts` names, and writes each result once as text, in
+# HarfBuzz's own notation, so a test can compare it
+# with HarfBuzz shaping the same font file:
+#
+#   [gid=cluster+x_advance@x_offset,y_offset|…]
+#
+# Positions are font units; clusters are code point indices.
+#
+# Params (PIC schema via define_params!): fonts, the glyph pack's path;
+# text, the lines to shape, separated by newlines; features, settings over
+# the defaults, `kern=0, liga=0, ss01=1`.
+
+[[resources]]
+requires_contract = "fs"
+access = "read"
+
+[[ports]]
+name = "dump"
+direction = "output"
+content_type = "OctetStream"
+
+[observability]
+exempt = "fixture: writes one shaping dump and finishes"
+
+# Params that take built assets (`${asset:<name>}`): `asset://<name>` on Linux
+# and in a wasm bundle, read through the `fs` contract; a
+# program of the instance on a microcontroller, read in place.
+[[params]]
+name = "fonts"
+asset = true

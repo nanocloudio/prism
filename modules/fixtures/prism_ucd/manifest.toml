@@ -1,0 +1,81 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# The tier profile is the build's variant, as for every module that
+# mounts Prism's layout: the line break rule is the same in both, so the
+# oracle runs the default.
+[[variant]]
+name = "interactive"
+features = []
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel"]
+
+# The Unicode text oracle: holds Prism's line break rule
+# (`modules/common/inline.rs`,
+# `opportunity`, what layout's `lines` breaks at: UAX #14 in `linebreak.rs`)
+# to the UCD's `LineBreakTest.txt`, and its UAX #29 segmentation
+# (`segment.rs`) to `GraphemeBreakTest.txt` and `WordBreakTest.txt`, and its
+# emoji clusters and presentation (UTS #51, `segment.rs`) to
+# `emoji-test.txt`. Reads a
+# batch of cases on `cases`, a line each, and answers a verdict line per
+# case on `report`, in order, then a summary line (with the Unicode version
+# of its tables) and its exit code on `exit`.
+#
+# A case line (written by the driver): the suite (`L` line
+# break, `G` grapheme cluster, `W` word), then the test's own line with `÷`
+# written `/` and `×` written `x`, comments removed:
+#   L / 0023 x 0020 / 0023 /
+# For `L` the text is taken as the stream items the line breaker sees (a
+# line feed a forced break, a space a space, a tab a tab, every other code
+# point a character; CSS's white-space processing, which would make a
+# carriage return or form feed a space first, is not the breaker's and is
+# not applied), and the rule's answer at each boundary between two code
+# points is compared with the mark there; for `G` and `W` the code points
+# themselves. The marks at the start and the end are LB2 and LB3 (GB1 and
+# GB2, WB1 and WB2), which a caller applies by construction.
+#
+# An emoji case line: `E`, then `f` for a fully-qualified sequence or a
+# component (it must present as emoji, `segment::presentation`) or `o` for
+# any other status, then the sequence's code points, which must be one
+# grapheme cluster:
+#   E f 1F937 200D 2642 FE0F
+#
+# A bidi case line (written by the driver; UAX #9):
+#   B <a|l|r> <Bidi_Class> ... ; <level|x> ... ; <index> ...
+#   C <0|1|2> <hex> ... ; <paragraph level> ; <level|x> ... ; <index> ...
+# `B` a `BidiTest.txt` case at one paragraph direction (auto-LTR, LTR,
+# RTL), `C` a `BidiCharacterTest.txt` line (0 LTR, 1 RTL, 2 auto), each
+# with the levels and visual order expected. Its verdict is `P`, `F para`,
+# `F level <i>` or `F order <k>` at the first difference (`resolve` in
+# mod.rs asks Prism's UAX #9, modules/common/bidi.rs).
+#
+# A verdict line: `P`, or `F <boundary> <expected> <got>` at the first
+# boundary that differs (for an emoji case, `F presentation text` or `F
+# presentation any` when it does not present as emoji). Every case is
+# judged, whatever its script: the rule breaks model text the compiler
+# never sees, so no case is out of its reach (and no break or emoji case is `R`).
+
+[[ports]]
+name = "cases"
+direction = "input"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "report"
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 16384
+
+[[ports]]
+name = "exit"
+index = 1
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 16
+
+[observability]
+exempt = "conformance fixture; its verdict stream and exit port are the recorded evidence"

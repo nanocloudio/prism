@@ -1,0 +1,48 @@
+version = "0.1.0"
+hardware_targets = ["wasm", "bcm2712", "linux"]
+
+# Variants as the session's: the images it sends are sized to the
+# tier of the session it feeds.
+[[variant]]
+name = "interactive"
+features = []
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel"]
+
+# Plays an application's part to prism_session over the wire: it holds the
+# session's built-in stand-in application (modules/common/demo.rs), sends
+# its state as a model snapshot on `model`, and acts on the commands that
+# come back on `commands`, sending a new snapshot after each change. A graph
+# with this module wired must draw exactly what the session draws with no
+# model wired at all.
+
+# in[0]: the session's FMP commands.
+[[ports]]
+name = "commands"
+direction = "input"
+content_type = "FmpMessage"
+required = false
+
+# out[0]: model snapshots (modules/common/model.rs messages).
+[[ports]]
+name = "model"
+direction = "output"
+content_type = "FmpMessage"
+
+# Params: albums, the library's length (12); window, where a library past
+# what a model holds starts its window before the session asks for another
+# (`model.want`, modules/common/model.rs).
+#
+# out[1]: game frames for prism_session.video: the running stand-in game's
+# frame, sent once when it launches.
+[[ports]]
+name = "video"
+direction = "output"
+content_type = "VideoRaster"
+required = false
+
+[observability]
+exempt = "fixture: stands in for an application in test graphs"

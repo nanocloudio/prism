@@ -1,0 +1,79 @@
+# `prism view`: a live Prism document in a native desktop
+# window (`linux_display` `mode: window`), with no browser. The session asks
+# the front end beside it for its document (`compile`/`compiled`, as the
+# browser's live graph does), and takes the window's pointer, keys, text and
+# extent; every frame it draws goes to the window. `--display file` writes
+# the frames as PPM files instead (`--frames-path`), for a host with no
+# window system.
+# Without --font: a document that draws text is refused.
+
+target: linux
+tick_us: 1000
+# The session and the front end are a loop (a request out, the image back).
+scheduler: { accept_cycles: true }
+
+platform:
+  cli: {}
+
+params:
+  input:
+    type: file
+    required: true
+    example: sample/page.svg
+    description: The document (HTML or SVG).
+  view_width:
+    type: integer
+    default: 1280
+    min: 1
+    max: 4096
+  view_height:
+    type: integer
+    default: 800
+    min: 1
+    max: 4096
+  display:
+    type: string
+    default: window
+    values: [window, file, "null"]
+  frames_path:
+    type: string
+    default: ./prism-view-%04d.ppm
+
+modules:
+  - name: front
+    type: prism_svgdoc
+    input: ${param:input}
+  - name: compiler
+    type: prism_compile
+    input: ${param:input}
+    scales: "1"
+  - name: session
+    type: prism_session
+    format: rgba8
+  - name: display
+    type: linux_display
+    mode: ${param:display}
+    path: ${param:frames_path}
+    width: ${param:view_width}
+    height: ${param:view_height}
+
+wiring:
+  - from: session.compile
+    to: front.request_in
+  - from: front.request_out
+    to: compiler.request_in
+  - from: front.front
+    to: compiler.front
+  - from: compiler.response_out
+    to: session.compiled
+  - from: session.pixels
+    to: display.pixels
+    buffer_bytes: 65536
+  - from: display.pointer
+    to: session.pointer
+  - from: display.keys
+    to: session.keys
+  - from: display.text
+    to: session.text
+  - from: display.traits
+    to: session.traits

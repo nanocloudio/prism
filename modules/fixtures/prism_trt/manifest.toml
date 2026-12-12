@@ -1,0 +1,71 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+[[variant]]
+name = "interactive"
+features = []
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel"]
+
+# The OpenType shaping oracle: shapes the
+# strings of the Unicode text-rendering-tests with Prism's shaper
+# (`modules/common/shape.rs`) in the glyph packs `fonts` names, as layout
+# shapes a run (`inline.rs`: a run is one script; the default features),
+# and answers the glyphs. The driver judges them
+# against the suite's expected rendering.
+#
+# A case line (written by the driver): the index
+# of the pack in `fonts`, then the string's code points in hex:
+#   2 0104 004A
+# (`*2 ...`: shape it even where Prism refuses it, for the driver's
+# `--explore`, which records what the shaper would do and judges nothing)
+# An answer line, per case, in order:
+#   G <id>:<x advance>:<y advance>:<x offset>:<y offset> ...
+#     the glyphs, in font units, in visual order (left to right); an id of
+#     65535 is a character shaping hides (`shape::HIDDEN`), which draws
+#     nothing; `G!` when the run overflowed the buffer
+#   R script <hex>
+#     refused: a code point in a script Prism does not shape
+#     (`shape::script_of` is `Other`; the compiler refuses static text in
+#     it, `prism_compile/fonts.rs`, `check_cluster`)
+#   R pack <index>
+#     refused: no glyph pack at that index (it did not load)
+#   F not a case line
+# then a summary line, `prism-trt: <n> shaped <n> refused <n> bad`, and
+# its exit code on `exit`.
+#
+# Params: fonts, the glyph packs' paths, comma-separated (chunked; the
+# build's profile's `max_faces` of them).
+
+[[resources]]
+requires_contract = "fs"
+access = "read"
+
+[[ports]]
+name = "cases"
+direction = "input"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "report"
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 16384
+
+[[ports]]
+name = "exit"
+index = 1
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 16
+
+[observability]
+exempt = "conformance fixture; its answer stream and exit port are the recorded evidence"
+
+[[params]]
+name = "fonts"
+asset = true

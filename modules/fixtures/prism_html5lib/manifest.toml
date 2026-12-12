@@ -1,0 +1,34 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# html5lib-tests tree-construction oracle: reads a batch of case records on
+# `cases_in` (stdin in its CLI
+# graph), runs Prism's HTML front end (the compiler's `parse_html`) on each,
+# dumps the tree it built in html5lib's `#document` form, and answers one
+# line per case, in order, on `report`: `P` the tree is the expected one,
+# `F` it is not (or the case was refused without a location), `R`
+# refused with a location, `T` stopped on a bound, `S` skipped by the
+# driver. Then a summary line, the exit code on `exit`, and it finishes.
+# The driver writes the batch and reads the report.
+
+[[ports]]
+name = "cases_in"
+direction = "input"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "report"
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "exit"
+index = 1
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+[observability]
+exempt = "conformance fixture: its verdict stream and exit port are the recorded evidence"

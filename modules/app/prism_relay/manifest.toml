@@ -1,0 +1,85 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# The relay (modules/common/relay.rs): asks an origin for what a
+# browser graph's loader cannot read itself (the browser's same-origin
+# policy), and answers it escaped through the page's own origin. Behind an
+# `app` route of Wave's `http` server (the scenario's companion, which the
+# host's `@file_server` forwards `/.prism/relay/` to): a GET of
+# `<prefix>/<scheme>/<authority><path>` is asked of the origin through the
+# HTTP client on the scheme's leg, inside the grant, with the request's
+# `x-prism-*` fields unescaped; the answer is `200` with the origin's
+# status and fields escaped (`x-prism-status`, `x-prism-<name>`) and its
+# body as it came, which `prism_loader` (`relay` set) takes as any leg's.
+#
+# Params: origins, the grant, comma-separated `scheme://host[:port]` or
+# URLs (each granting its origin), `*` for any (absent: none; outside it a
+# request is answered 403 and logged); prefix, the path the requests come
+# under (default `/.prism/relay`).
+
+# in[0]: requests from the server (`ExchangeRequest`, the HTTP binding).
+[[ports]]
+name = "request_in"
+direction = "input"
+content_type = "ExchangeRequest"
+required = true
+max_record = 8192
+buffer_size = 16384
+[ports.facts]
+binding = ["http"]
+
+# out[0]: answers to the server: a HEAD, then BODY records under its credit.
+[[ports]]
+name = "response_out"
+direction = "output"
+content_type = "ExchangeResponse"
+required = true
+max_record = 8192
+buffer_size = 16384
+
+# out[1] and in[1]: the https leg, to an HTTP client (`@http_client`) whose
+# network side is a Fluxor `tls` client's cleartext; out[2] and in[2]: the
+# http leg, its client straight to the socket. Each request is a GET naming
+# its authority in `host`. Unwired, the scheme is answered 502.
+[[ports]]
+name = "https_out"
+index = 1
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+[ports.facts]
+binding = ["http"]
+
+[[ports]]
+name = "https_in"
+index = 1
+direction = "input"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[[ports]]
+name = "http_out"
+index = 2
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+[ports.facts]
+binding = ["http"]
+
+[[ports]]
+name = "http_in"
+index = 2
+direction = "input"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[observability]
+exempt = "app-plane module; each answer carries its own status, a refusal is logged"

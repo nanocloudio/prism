@@ -1,0 +1,199 @@
+# `prism check --net`: check.linux.yaml's graph,
+# and the loader the compiler fetches a document's http(s) URLs through,
+# wired as render-net.linux.yaml wires it (`--allow` narrows the origins,
+# `--trust` names the https anchors). Interactive profile only.
+# --font, given any number of times: each font baked into its own glyph
+# pack at launch (`@font_baker`, cached by content), the packs the
+# compiler binds `@font-face` rules to. With none, no pack: a document
+# that draws text is refused by the compiler with its location.
+
+target: linux
+# 500 us: the shortest tick Fluxor sizes for a graph of more than eight
+# modules (the loaders, HTTP clients and tls make this one sixteen or more;
+# `fluxor build` warns below it). The plain graph keeps 100 us. A pass
+# longer than the tick is not slept after, so a compile is not slowed; a
+# fetch's hops between modules wait on it.
+tick_us: 500
+# The compiler and the loader are a loop (a call out, its answer back).
+scheduler: { accept_cycles: true }
+
+platform:
+  cli: {}
+  net: {}
+
+params:
+  input:
+    type: file
+    required: true
+    example: sample/page.svg
+    description: The document (HTML or SVG).
+  width:
+    type: integer
+    default: 0
+    min: 0
+    max: 16384
+  height:
+    type: string
+    default: ""
+  scale:
+    type: string
+    default: "1"
+  doc_type:
+    type: string
+    default: auto
+    values: [auto, html, svg]
+  fonts:
+    # Each --font, in the order given; absent, the list is empty and
+    # nothing is baked (one graph serves any number of fonts).
+    type: file
+    list: true
+    description: The fonts the document's `@font-face` rules name, each baked at the document's sizes.
+  font_sizes:
+    type: string
+    default: "16"
+  allow:
+    type: string
+    default: ""
+    description: "The origins the run may fetch, comma-separated `scheme://host[:port]` (empty: any)."
+  trust:
+    type: string
+    default: system
+    description: "The https trust anchors: `system`, or a certificate file (PEM or DER)."
+
+assets:
+  - name: font.gpk
+    build: "@font_baker"
+    from: ${param:fonts}
+    params: { sizes: "${param:font_sizes}", scales: "${param:scale}" }
+
+include:
+  - stack: "@http_client"
+    as: http_tls
+    params: { protocol: 0 }
+  - stack: "@http_client"
+    as: http_plain
+    params: { protocol: 0 }
+  - stack: "@http_client"
+    as: doc_tls
+    params: { protocol: 0 }
+  - stack: "@http_client"
+    as: doc_plain
+    params: { protocol: 0 }
+modules:
+  # The document front end: an SVG document lowered to its page, an HTML
+  # document decoded. Its viewport is -w and -h.
+  - name: front
+    type: prism_svgdoc
+    input: ${param:input}
+    viewport: "${param:width}x${param:height}"
+  - name: compiler
+    type: prism_compile
+    input: ${param:input}
+    scales: ${param:scale}
+    font_packs: ${asset:font.gpk}
+  - name: cli
+    type: prism_cli
+    mode: check
+    input: ${param:input}
+    width: ${param:width}
+    height: ${param:height}
+    scale: ${param:scale}
+    doc_type: ${param:doc_type}
+    font_packs: ${asset:font.gpk}
+  # The policy gate: every origin is the ceiling, --allow the run's
+  # narrowing; no file roots (the compiler reads files itself).
+  - name: loader
+    type: prism_loader
+    origins: "*"
+    allow: ${param:allow}
+  # The document's own loader: the front end reads a document
+  # named by an http(s) URL through it, as the compiler reads what the
+  # document names through `loader`, under the same grant. Each requester
+  # has its own loader, and each loader its own clients.
+  - name: doc_loader
+    type: prism_loader
+    origins: "*"
+    allow: ${param:allow}
+  - name: doc_tls_link
+    type: tls
+    mode: 0
+    peer_auth: ca_dns
+    trust: ${param:trust}
+    alpn_h1_only: 1
+  - name: tls
+    mode: 0
+    peer_auth: ca_dns
+    trust: ${param:trust}
+    alpn_h1_only: 1
+  # A client `tls` of an applet takes the operator's identity, if any
+  # (`fluxor exec --identity`), whose key the vault holds; nothing sealed.
+  - name: key_vault
+    seal: none
+
+wiring:
+  - from: front.front
+    to: compiler.front
+  - from: compiler.output
+    to: cli.document
+  - from: compiler.exit
+    to: cli.status
+  - from: compiler.diagnostics
+    to: cli.diagnostics
+  - from: cli.stdout
+    to: cli_out.bytes_in
+  - from: cli.stderr
+    to: cli_out.err_in
+  - from: cli.exit
+    to: cli_out.exit_in
+  # The compiler's fetches, through the loader.
+  - from: compiler.fetch_out
+    to: loader.request_in
+  - from: loader.response_out
+    to: compiler.fetch_in
+  # https: the client's cleartext is tls's, tls holds the socket.
+  - from: loader.https_out
+    to: http_tls.request_in
+  - from: http_tls.response_out
+    to: loader.https_in
+  - from: http_tls.net_out
+    to: tls.clear_in
+  - from: tls.clear_out
+    to: http_tls.net_in
+  - from: tls.cipher_out
+    to: linux_net.net_in
+  - from: linux_net.net_out
+    to: tls.cipher_in
+  # http, straight to the socket.
+  - from: loader.http_out
+    to: http_plain.request_in
+  - from: http_plain.response_out
+    to: loader.http_in
+  - from: http_plain.net_out
+    to: linux_net.net_in
+  - from: linux_net.net_out
+    to: http_plain.net_in
+  # The document by URL, through its own loader and clients.
+  - from: front.fetch_out
+    to: doc_loader.request_in
+  - from: doc_loader.response_out
+    to: front.fetch_in
+  - from: doc_loader.https_out
+    to: doc_tls.request_in
+  - from: doc_tls.response_out
+    to: doc_loader.https_in
+  - from: doc_tls.net_out
+    to: doc_tls_link.clear_in
+  - from: doc_tls_link.clear_out
+    to: doc_tls.net_in
+  - from: doc_tls_link.cipher_out
+    to: linux_net.net_in
+  - from: linux_net.net_out
+    to: doc_tls_link.cipher_in
+  - from: doc_loader.http_out
+    to: doc_plain.request_in
+  - from: doc_plain.response_out
+    to: doc_loader.http_in
+  - from: doc_plain.net_out
+    to: linux_net.net_in
+  - from: linux_net.net_out
+    to: doc_plain.net_in

@@ -1,0 +1,35 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "rp2350", "wasm", "linux"]
+
+# W3C XML Conformance Test Suite oracle: reads a batch of case records on
+# `cases_in` (stdin in its CLI
+# graph), judges each with Prism's XML parser (modules/common/xml.rs),
+# writing the suite's canonical form where the case gives one, and answers
+# one line per case, in order, on `report`: `P` the parser decided as the
+# suite says (rejected a not-well-formed document, accepted a well-formed
+# one with the expected canonical form), `F` it did not, `R` refused with a
+# location (an encoding it does not read), `T` stopped on a bound, `S`
+# skipped by the driver. Then a summary line, the exit code on `exit`, and
+# it finishes. The driver writes the batch and reads the report.
+
+[[ports]]
+name = "cases_in"
+direction = "input"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "report"
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "exit"
+index = 1
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+[observability]
+exempt = "conformance fixture: its verdict stream and exit port are the recorded evidence"

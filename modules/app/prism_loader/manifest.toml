@@ -1,0 +1,170 @@
+version = "0.1.0"
+hardware_targets = ["wasm", "bcm2712", "linux", "rp2350"]
+
+# Serves a document's resource requests: the
+# policy gate between what a document names and what the graph grants. A
+# request is an `exchange` CALL (no binding) whose target is a URL, keyed
+# by the requester's exchange id (the element's handle); the answer is the
+# resource's bytes with its MIME type computed by WHATWG MIME Sniffing, its
+# size and the resolved URL, or a typed error (`denied` naming the missing
+# capability, `not_found`, `malformed`, `too_large`, `unsupported`). The
+# vocabulary is modules/common/resource.rs.
+#
+# Schemes: `file:` and relative URLs (resolved against the request's
+# `base`) under a granted root, read through the FS contract; `data:`
+# inline, which needs no grant; http(s) inside the granted origins as a GET
+# to the HTTP client wired on the scheme's leg (Wave's `@http_client`,
+# behind Fluxor `tls` for https), as the reference browser fetches: redirects followed
+# within the grant, mixed content upgraded or blocked, the type from
+# `Content-Type` sniffed with HTTP's flags. Outside the grant: `denied`
+# naming `wasi:http/outgoing-handler`; a leg unwired, or what only a user
+# agent does exactly (cookies, credentials, CSP, CORS): `unsupported`,
+# logged. Any other scheme is `unsupported`.
+#
+# Params: roots, the granted file roots, absolute paths or `asset://<name>`
+# (one bundle asset, granting a `file:` or asset URL whose last segment is
+# <name>; and every asset URL at or under it, `${asset:<dir>}/<path>`
+# naming part of a directory asset, as a page read from an asset names its
+# files), comma-separated (absent: no file access, `wasi:filesystem/types` not
+# granted); origins, the http(s) ceiling, comma-separated
+# `scheme://host[:port]`, `*` for any (absent: none); allow, a run's
+# narrowing of it in the same form (only origins in both, so a run never
+# widens; absent or empty, as Fluxor cannot tell them apart: the ceiling,
+# so a run allowing nothing leaves the network unwired); max_bytes, the largest
+# resource it serves (default 16 MiB); decode_types and handle_types, the
+# MIME types routed to `decode` and to `handle`; relay, a path prefix on the
+# legs' own origin: each http(s) GET goes there as
+# `<relay>/<scheme>/<authority><path>`, its fields and its answer escaped
+# (`x-prism-`), for `prism_relay` behind a browser page's origin to ask
+# the origin (modules/common/relay.rs; absent: each leg dials the
+# authority named). An origin in `origins` or `allow` may be written as a
+# URL, which grants its origin.
+
+# Reads files through the FS contract. Unwired, every `file:` request is
+# `not_found`; `data:` still answers.
+[[resources]]
+requires_contract = "fs"
+access = "read"
+optional = true
+
+# in[0]: requests (`ExchangeRequest`, verb 0).
+[[ports]]
+name = "request_in"
+direction = "input"
+content_type = "ExchangeRequest"
+required = true
+max_record = 8192
+buffer_size = 8192
+
+# out[0]: answers (`ExchangeResponse`): a HEAD, then BODY records under the
+# requester's credit.
+[[ports]]
+name = "response_out"
+direction = "output"
+content_type = "ExchangeResponse"
+required = true
+max_record = 8192
+buffer_size = 8192
+
+# out[1] and in[1]: an image decoder, optional. A request whose meta
+# names `accept` (the session's raster images: `VideoRaster` RGBA8) is not
+# answered with the bytes: they are the body of a CALL on `decode`, with
+# the sniffed `content-type` and the request's `accept`, and the decoder's
+# answer on `decoded` is passed to the requester record by record under
+# the same exchange id (its credit and abort go to the decoder). Unwired,
+# such a request is refused `unsupported`.
+[[ports]]
+name = "decode"
+index = 1
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[[ports]]
+name = "decoded"
+index = 1
+direction = "input"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 65536
+
+# out[4] and in[4]: a content handler, optional:
+# routed to as `decode` is, for the types `handle_types` binds to it (MIME
+# essences, `type/*` for a whole type, comma-separated). A request naming
+# `accept` goes to `decode` when its sniffed type is among `decode_types`
+# (absent: any), else here when among `handle_types` (absent: none), else
+# it is refused `unsupported` (logged), so HTML's fallback runs.
+[[ports]]
+name = "handle"
+index = 4
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[[ports]]
+name = "handled"
+index = 4
+direction = "input"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 65536
+
+# out[2] and in[2]: the https leg, to an HTTP client (`@http_client`)
+# whose network side is a Fluxor `tls` client's cleartext; out[3] and
+# in[3]: the http leg, its client straight to the socket. Each request is a
+# GET naming its authority in `host`, in the HTTP binding (these edges
+# only); the answer comes back under the loader's credit. Unwired, the
+# scheme is refused `unsupported`.
+[[ports]]
+name = "https_out"
+index = 2
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+[ports.facts]
+binding = ["http"]
+
+[[ports]]
+name = "https_in"
+index = 2
+direction = "input"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[[ports]]
+name = "http_out"
+index = 3
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+[ports.facts]
+binding = ["http"]
+
+[[ports]]
+name = "http_in"
+index = 3
+direction = "input"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[observability]
+exempt = "app-plane module; each answer carries its own outcome"
+
+# A root may be an asset's file (`${asset:<name>}`): that file alone.
+[[params]]
+name = "roots"
+asset = true

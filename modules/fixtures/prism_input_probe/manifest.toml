@@ -1,0 +1,49 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# The tier profile is the build's variant: `interactive` (the
+# default) or `panel`, which a graph selects with `variant: panel`; the
+# profile's capacities and capabilities size and shape the module
+# (`modules/common/profile.rs`), never the CPU it is built for.
+[[variant]]
+name = "interactive"
+features = []
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel"]
+
+# Plays a fixed script of pointer and gamepad records against the session's
+# tree at 1024x768 through the session's interaction code, and writes a
+# transcript once: for each record, what it activated, where focus went and
+# whether the frame needed repainting. Then it finishes, so a CLI graph
+# exits. Param albums (default 12): past 12, a library that large and a
+# script of directional focus across its windowed grid. Param chain (default
+# 0): non-zero plays wheels and drags along scroll chains on the scrolling
+# page, reporting the viewport's offset too.
+
+# Reads the document image named by the `document` param through the FS
+# contract: a file on Linux, `asset://<name>` in the browser.
+[[resources]]
+requires_contract = "fs"
+access = "read"
+
+[[ports]]
+name = "transcript"
+direction = "output"
+content_type = "OctetStream"
+
+[observability]
+exempt = "fixture: writes one transcript and finishes"
+
+# Params that take built assets (`${asset:<name>}`): `asset://<name>` on Linux
+# and in a wasm bundle, read through the `fs` contract; a
+# program of the instance on a microcontroller, read in place.
+[[params]]
+name = "document"
+asset = true
+
+[[params]]
+name = "fonts"
+asset = true

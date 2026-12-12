@@ -1,0 +1,32 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "wasm", "linux"]
+
+# CommonMark spec oracle: reads a
+# batch of case records on `cases_in` (stdin in its CLI graph), converts
+# each case's Markdown with Prism's Markdown front end's converter
+# (modules/common/markdown.rs; GFM's extensions on where the case asks)
+# and answers, in order, the HTML it wrote, or a bound. Then the exit code
+# on `exit`, and it finishes. The driver writes the batch and compares each
+# answer with the spec's HTML, by the spec's normalisation.
+
+[[ports]]
+name = "cases_in"
+direction = "input"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "report"
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "exit"
+index = 1
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+[observability]
+exempt = "conformance fixture: its answer stream and exit port are the recorded evidence"

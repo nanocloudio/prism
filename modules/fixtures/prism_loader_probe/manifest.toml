@@ -1,0 +1,38 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# Plays a requester's part to prism_loader: sends
+# each of its `requests` in turn as an `exchange` CALL, takes the answer
+# under a credit window, and writes a transcript: each request, the answer's
+# outcome and meta fields in order, and its body's length and FNV-1a digest.
+# Then it finishes.
+#
+# Params (PIC schema via define_params!): requests, one per line,
+# `<destination> <url>` (`-` for no destination); base, the base URL each
+# request carries (none when empty); window, the response credit it keeps
+# open (default 4096 bytes).
+
+# out[0]: requests.
+[[ports]]
+name = "request_out"
+direction = "output"
+content_type = "ExchangeRequest"
+max_record = 8192
+buffer_size = 8192
+
+# in[0]: answers.
+[[ports]]
+name = "response_in"
+direction = "input"
+content_type = "ExchangeResponse"
+max_record = 8192
+buffer_size = 8192
+
+# out[1]: the transcript.
+[[ports]]
+name = "dump"
+direction = "output"
+content_type = "OctetStream"
+
+[observability]
+exempt = "fixture: writes one transcript and finishes"

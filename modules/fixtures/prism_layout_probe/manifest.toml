@@ -1,0 +1,54 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# The tier profile is the build's variant: `interactive` (the
+# default) or `panel`, which a graph selects with `variant: panel`; the
+# profile's capacities and capabilities size and shape the module
+# (`modules/common/profile.rs`), never the CPU it is built for.
+[[variant]]
+name = "interactive"
+features = []
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel"]
+
+# Lays out the session's tree for a fixed surface and writes it once as
+# text: one line per node, indented by depth, giving its kind and box in
+# pixels, and for text nodes the run as painted after elision. Then it
+# finishes, so a CLI graph exits.
+#
+# Params (PIC schema via define_params!): width, height, size_class (0
+# compact, 1 regular, 2 expanded); open, the album whose tracks to show
+# plus one (0 the grid); section, the sidebar entry; game, the game
+# running plus one (0 none); albums, how many the library has (default 12,
+# at most the model's list bound); scroll, the album grid's scroll
+# offset in px (any container named `scroll.albums`); and scroll_root, the
+# viewport's vertical scroll offset in px (clamped as the session clamps
+# it).
+
+# Reads the document image named by the `document` param through the FS
+# contract: a file on Linux, `asset://<name>` in the browser.
+[[resources]]
+requires_contract = "fs"
+access = "read"
+
+[[ports]]
+name = "dump"
+direction = "output"
+content_type = "OctetStream"
+
+[observability]
+exempt = "fixture: writes one layout dump and finishes"
+
+# Params that take built assets (`${asset:<name>}`): `asset://<name>` on Linux
+# and in a wasm bundle, read through the `fs` contract; a
+# program of the instance on a microcontroller, read in place.
+[[params]]
+name = "document"
+asset = true
+
+[[params]]
+name = "fonts"
+asset = true

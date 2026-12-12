@@ -1,0 +1,130 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# The tier profile is the build's variant: `interactive` (the
+# default) or `panel` (`--profile panel` once the CLI offers it); the
+# profile's capacities size the module (`modules/common/profile.rs`).
+[[variant]]
+name = "interactive"
+features = []
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel"]
+
+# The `prism` command line's module: argv arrives as
+# params, composed by Fluxor's applet verbs, and the
+# module runs the verb its graph was chosen for. It owns no drawing: the
+# document is compiled by `prism_compile` (behind `prism_svgdoc`) in the
+# same graph, laid out and painted by the session's own code, drawn by
+# Fluxor's rasteriser as the frame probe draws it, and a PNG is Spectra's
+# `encode_image`'s.
+#
+# Params (PIC schema via define_params!): mode, `render` (default),
+# `check` or `compile`; input, the document's path (for its name: `{stem}`
+# and, unless `doc_type` says, whether it is SVG); output, the file to write,
+# `-` for stdout, with `{stem}`, `{n}`, `{index}`, `{scale}` and an
+# `--each` column `{name}` expanded (default `{stem}.<format>`); format,
+# `png`, `ppm`, `pam`, `rgba` or `srf`; width (CSS px, 0: the type's
+# default), height (CSS px, or `auto`: as tall as the content), size
+# (`<w>x<h>`); scale, device pixel ratios in eighths, comma-separated (one
+# frame each); pixels, the raster format of PNG and SRF frames (`rgba8`
+# or `rgb565`); doc_type, `html` or `svg` (`auto`, the default: by the
+# input's name);
+# model, a JSON file applied to the model; each, a CSV file
+# whose every record is one frame; fonts, the glyph packs the compiler
+# bound the document's `@font-face` rules to.
+#
+# Exit codes: 0 written; 1 the document was refused (the
+# compiler's diagnostics on stderr); 2 a usage error; 3 an input or output
+# that cannot be read or written; 4 a capacity exceeded.
+
+# Reads glyph packs, model and records files; writes the outputs.
+[[resources]]
+requires_contract = "fs"
+access = "write"
+
+# in[0]: the compiler's image (`prism_compile.output`). Not wired for
+# `diff`, which compiles nothing.
+[[ports]]
+name = "document"
+direction = "input"
+content_type = "OctetStream"
+required = false
+buffer_size = 65536
+
+# in[1]: the compiler's exit code (`prism_compile.exit`, i32 LE); not
+# for `diff`.
+[[ports]]
+name = "status"
+index = 1
+direction = "input"
+content_type = "OctetStream"
+required = false
+
+# in[2]: the compiler's diagnostics, relayed to stderr.
+[[ports]]
+name = "diagnostics"
+index = 2
+direction = "input"
+content_type = "OctetStream"
+required = false
+
+# in[3]: the encoder's file (`encode_image.file`), written to `output`.
+[[ports]]
+name = "encoded"
+index = 3
+direction = "input"
+content_type = "OctetStream"
+required = false
+buffer_size = 65536
+
+# out[0]: standard output (`cli_out.bytes_in`): an output named `-`.
+[[ports]]
+name = "stdout"
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+# out[1]: standard error (`cli_out.err_in`).
+[[ports]]
+name = "stderr"
+index = 1
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+# out[2]: the run's exit code (`cli_out.exit_in`, i32 LE).
+[[ports]]
+name = "exit"
+index = 2
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+# out[3]: the frame for the encoder (`encode_image.pixels`), in bands.
+[[ports]]
+name = "raster"
+index = 3
+direction = "output"
+content_type = "VideoRaster"
+required = false
+buffer_size = 65536
+
+[ports.facts]
+formats = ["rgba8", "rgb565"]
+regions = ["bands"]
+
+[observability]
+exempt = "a command line's front: its every outcome is the run's exit code and stderr"
+
+[[params]]
+name = "fonts"
+asset = true
+
+# `fonts` given a list asset (`${asset:<list>}`, the CLI's repeatable
+# --font): the same comma-separated packs. A graph gives one of the two.
+[[params]]
+name = "font_packs"
+asset = "list"

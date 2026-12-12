@@ -1,0 +1,34 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# Parser conformance oracle: reads a batch of
+# case records on `cases_in` (stdin in its CLI graph), runs Prism's own
+# HTML tokenizer, HTML front end or CSS parser on each (the compiler's
+# `probe` module, `parse_html`), and answers one line per case, in order,
+# on `report`: a code (`O` nothing reported, `R` refused with a location,
+# `F` refused without one, `T` a bound, `S` skipped by the driver), the
+# diagnostics, and what the parser read. Then a summary line, the exit code
+# on `exit`, and it finishes. The driver writes the batch, maps each
+# suite's expected output onto what Prism read, and judges.
+
+[[ports]]
+name = "cases_in"
+direction = "input"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "report"
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "exit"
+index = 1
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+[observability]
+exempt = "conformance fixture: its verdict stream and exit port are the recorded evidence"

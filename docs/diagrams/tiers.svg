@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="470" viewBox="0 0 920 470" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
+  <title id="t">One engine, admitted in tiers</title>
+  <desc id="d">Prism is one set of shared no_std cores built in two tier profiles. The panel profile targets a microcontroller driving a panel: surfaces up to 480 by 480 at one device pixel ratio, a 120 KiB session state, trees of 128 nodes, documents compiled ahead of time and read in place from flash, and a draw list sent to the panel driver. The interactive profile targets Linux and the browser: surfaces up to 1280 by 1024 at up to three device pixel ratios, a 4 MiB session state, trees of 256 nodes, documents compiled ahead or while running, and frames rasterised in bands by the session. An image compiled for the panel profile is admitted by an interactive session; an interactive image is refused by a panel session, naming what it lacks.</desc>
+
+  <style>
+    .band  { fill: #7d8590; font-size: 11px; letter-spacing: 2.2px; text-anchor: middle; }
+    .lab   { fill: #7d8590; font-size: 11px; letter-spacing: 2.2px; text-anchor: start; }
+    .name  { fill: #77808b; font-size: 14px; font-weight: 600; letter-spacing: .5px; text-anchor: middle; }
+    .sub   { fill: #7d8590; font-size: 11.5px; text-anchor: middle; }
+    .note  { fill: #7d8590; font-size: 12px; text-anchor: middle; }
+    .box   { fill: #8b949e; fill-opacity: .10; stroke: #8b949e; stroke-opacity: .5; }
+    .plat  { fill: none; stroke: #8b949e; stroke-opacity: .55; stroke-dasharray: 4 3; }
+    .wire  { stroke: #8b949e; stroke-opacity: .65; fill: none; stroke-width: 1.4; }
+    .live  { stroke: #5b8def; stroke-opacity: .75; fill: none; stroke-width: 1.4; stroke-dasharray: 5 4; }
+    .rule  { stroke: #8b949e; stroke-opacity: .28; }
+    .core  { fill: #5b8def; fill-opacity: .12; stroke: #5b8def; stroke-opacity: .55; }
+    .corename { fill: #4a7fc1; font-size: 14px; font-weight: 600; letter-spacing: .5px; text-anchor: middle; }
+    .mono  { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .head  { fill: #77808b; font-size: 12.5px; font-weight: 600; text-anchor: middle; }
+    .cell  { fill: #7d8590; font-size: 12.5px; text-anchor: middle; }
+    .key   { fill: #7d8590; font-size: 12px; text-anchor: start; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 z" fill="#8b949e" fill-opacity=".8"/></marker>
+    <marker id="as" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" fill="#8b949e" fill-opacity=".8"/></marker>
+    <marker id="al" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 z" fill="#5b8def" fill-opacity=".85"/></marker>
+    <marker id="als" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" fill="#5b8def" fill-opacity=".85"/></marker>
+  </defs>
+
+  <rect class="box" x="18" y="20" width="884" height="50" rx="6"/>
+  <text class="name" x="460.0" y="42.0">SHARED CORES</text>
+  <text class="sub" x="460.0" y="60.0">modules/common, the same no_std source in both tiers: image, layout, shaping, draw list, rasteriser</text>
+  <path class="wire" d="M218.0 70 L218.0 100" marker-end="url(#a)"/>
+  <path class="wire" d="M702.0 70 L702.0 100" marker-end="url(#a)"/>
+  <rect class="box" x="18" y="100" width="400" height="52" rx="6"/>
+  <text class="name" x="218.0" y="123.0">PANEL</text>
+  <text class="sub" x="218.0" y="141.0">build variant `panel` · RP2350</text>
+  <rect class="core" x="502" y="100" width="400" height="52" rx="6"/>
+  <text class="corename" x="702.0" y="123.0">INTERACTIVE</text>
+  <text class="sub" x="702.0" y="141.0">build variant `interactive` · Linux and the browser</text>
+  <text class="cell" x="460" y="180">Surface</text>
+  <text class="cell" x="218.0" y="180">up to 480 × 480</text>
+  <text class="cell" x="702.0" y="180">up to 1280 × 1024</text>
+  <line class="rule" x1="18" y1="194" x2="418" y2="194"/>
+  <line class="rule" x1="502" y1="194" x2="902" y2="194"/>
+  <text class="cell" x="460" y="216">Pixel ratio</text>
+  <text class="cell" x="218.0" y="216">1×</text>
+  <text class="cell" x="702.0" y="216">up to 3×</text>
+  <line class="rule" x1="18" y1="230" x2="418" y2="230"/>
+  <line class="rule" x1="502" y1="230" x2="902" y2="230"/>
+  <text class="cell" x="460" y="252">Document</text>
+  <text class="cell" x="218.0" y="252">compiled ahead, read in place from flash</text>
+  <text class="cell" x="702.0" y="252">compiled ahead, or while running</text>
+  <line class="rule" x1="18" y1="266" x2="418" y2="266"/>
+  <line class="rule" x1="502" y1="266" x2="902" y2="266"/>
+  <text class="cell" x="460" y="288">Frame</text>
+  <text class="cell" x="218.0" y="288">a draw list for the panel driver</text>
+  <text class="cell" x="702.0" y="288">rasterised in bands by the session</text>
+  <line class="rule" x1="18" y1="302" x2="418" y2="302"/>
+  <line class="rule" x1="502" y1="302" x2="902" y2="302"/>
+  <text class="cell" x="460" y="324">Tree</text>
+  <text class="cell" x="218.0" y="324">128 nodes, 16 deep</text>
+  <text class="cell" x="702.0" y="324">256 nodes, 64 deep</text>
+  <line class="rule" x1="18" y1="338" x2="418" y2="338"/>
+  <line class="rule" x1="502" y1="338" x2="902" y2="338"/>
+  <text class="cell" x="460" y="360">Session state</text>
+  <text class="cell" x="218.0" y="360">120 KiB</text>
+  <text class="cell" x="702.0" y="360">4 MiB</text>
+  <line class="rule" x1="18" y1="374" x2="418" y2="374"/>
+  <line class="rule" x1="502" y1="374" x2="902" y2="374"/>
+  <text class="cell" x="460" y="396">Capabilities</text>
+  <text class="cell" x="218.0" y="396">text, media</text>
+  <text class="cell" x="702.0" y="396">adds tables, animations, shaping, nesting, paged media</text>
+  <path class="wire" d="M426 130 L494 130" marker-end="url(#a)"/>
+  <text class="note" x="460" y="122">admitted by</text>
+  <text class="note" x="460" y="148"></text>
+  <text class="note" x="460" y="434">A panel image runs on an interactive session. An interactive image is refused by a panel session, which names what it lacks.</text>
+  <text class="note" x="460" y="454">The compiler checks a document against the tier you name, so a document too large for the panel fails at build time, with its line and column.</text>
+</svg>

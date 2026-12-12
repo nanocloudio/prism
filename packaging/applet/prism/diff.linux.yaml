@@ -1,0 +1,65 @@
+# `prism diff a.png b.png [-o delta.png] [--threshold N]`:
+# prism_cli reads and decodes both files (`png.rs`), compares them pixel
+# for pixel and says how many differ, by how much and where; with -o the
+# delta goes through Spectra's PNG encoder, as a rendered frame does.
+
+target: linux
+tick_us: 100
+# prism_cli and the encoder are a loop (bands out, the file back).
+scheduler: { accept_cycles: true }
+
+platform:
+  cli: {}
+
+# Its params are named apart from the other verbs' `input` and `output`
+# (a param has one declaration across the package).
+params:
+  first:
+    type: file
+    required: true
+    example: sample/page.png
+    description: The first PNG.
+  other:
+    type: file
+    required: true
+    example: sample/page.png
+    description: The second PNG (a golden).
+  delta:
+    type: string
+    default: ""
+    description: The delta PNG to write (none when empty); `-` is stdout.
+  threshold:
+    type: integer
+    default: 0
+    min: 0
+    max: 255
+    description: The largest channel difference that is no difference.
+
+modules:
+  - name: cli
+    type: prism_cli
+    mode: diff
+    input: ${param:first}
+    other: ${param:other}
+    output: ${param:delta}
+    threshold: ${param:threshold}
+
+  # Spectra's PNG encoder: the delta's bands in, the file out. Idle
+  # without -o.
+  - name: enc
+    type: encode_image
+    container: png
+    max_width: 2560
+    max_height: 2560
+
+wiring:
+  - from: cli.raster
+    to: enc.pixels
+  - from: enc.file
+    to: cli.encoded
+  - from: cli.stdout
+    to: cli_out.bytes_in
+  - from: cli.stderr
+    to: cli_out.err_in
+  - from: cli.exit
+    to: cli_out.exit_in

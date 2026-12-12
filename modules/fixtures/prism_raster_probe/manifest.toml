@@ -1,0 +1,40 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux", "rp2350"]
+
+# The tier profile is the build's variant: `interactive` (the
+# default) or `panel`, which a graph selects with `variant: panel`; the
+# profile's capacities and capabilities size and shape the module
+# (`modules/common/profile.rs`), never the CPU it is built for.
+[[variant]]
+name = "interactive"
+features = []
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel"]
+
+# Renders generated frames band by band with the span-based rasteriser
+# (modules/common/raster.rs) and the frozen reference (raster_ref.rs),
+# checks they write the same bytes, and reports the time each takes per
+# band and a digest of the frames, as one line of text on `dump` and in the
+# log (the console, on a microcontroller). The same graph on the host and
+# on the RP2350 must report the same digest.
+#
+# Params (PIC schema via define_params!): width and height, in pixels;
+# band_rows; frames; seed, for the generated draw lists; ref_rows, rows of
+# the reference rendered a step (a slow core's step budget); reference, 0
+# to run the span rasteriser alone (the digest then carries the identity);
+# ui, 1 for a panel UI's frames (background, header, a grid of tiles)
+# rather than generated shapes, 2 for its background alone (what a band
+# costs before anything is drawn on it); profile, 1 to time the span
+# rasteriser by phase (occlusion, clear, operations, conversion) and by kind
+# of operation (each pass leaves one kind out), in place of the comparison.
+
+[[ports]]
+name = "dump"
+direction = "output"
+content_type = "OctetStream"
+
+[observability]
+exempt = "fixture: renders a fixed workload once and reports it"

@@ -1,0 +1,74 @@
+# Prism project configuration.
+
+[project]
+name    = "prism"
+version = "0.0.1"
+
+# Fluxor supplies the module ABI source and host runtime through the local OCI
+# store. Prism does not vendor Fluxor and does not publish a sibling runtime.
+# Phasor joins this table when a module first speaks to an isolate.
+[dependencies]
+fluxor = "0.0.1"
+# Spectra's `codec` decodes the media a document's `<audio>` and `<video
+# src>` play; its `audio` variant is the panel's.
+spectra = "0.0.1"
+# Wave's `http` server is the module of Prism's own `prism_files`
+# stack, so Wave is a dependency and `fluxor update` pins its modules.
+wave = "0.0.1"
+
+# The stack behind each bound name a graph or a CLI verb includes. `fluxor
+# run` serves a browser scenario through `@file_server`; Prism's own
+# `prism_files` fills it (Wave's `http` serving the scenario's root, plus
+# the `/.prism/relay/` route a browser graph's loaders reach any origin
+# through). The test graphs build their document image through
+# `@document_compiler`.
+[uses.stacks]
+file_server = "prism_files"
+# The HTTP client behind the loader's http(s) legs: Wave's
+# open client, dialling the authority each request names, as Phasor's
+# `phasor_http` uses it.
+http_client = "wave_http_client"
+# Documents are compiled at build time through Prism's own stack, so the
+# binding is not pinned (nor is `file_server`'s); an application binds the
+# same name to it.
+document_compiler = "prism_compile"
+# Front ends bound by MIME type: a
+# type's bound name is `front_<type>_<subtype>`, every other character of
+# it `-` (a bound name is `[a-z][a-z0-9_-]*`). A graph's asset names the
+# one its document's type needs (`build: "@front_text_markdown"`); each
+# fits the build-step interface `document_compiler` does. Markdown is
+# Prism's own stack, so the binding is not pinned.
+front_text_markdown = "prism_markdown"
+# The test fixtures' fonts bake into glyph packs through
+# Fluxor's font_bake stack, pinned like any other.
+font_baker = "font_bake"
+
+[ci]
+# Silicon targets `fluxor modules build --all` produces artefacts for, and
+# the targets `fluxor update` pins dependency modules for. bcm2712 carries the
+# Linux-runtime probes the test runs use; rp2350 joins with the panel target.
+targets = ["bcm2712", "rp2350", "wasm"]
+
+[ci.hygiene]
+forbid_inline_tests = ["modules"]
+mode                = "strict"
+
+# No crate root carries an inner allow: shared sources are mounted as
+# `pub mod`, so a module's unused shared items stay live in its staticlib and
+# the link's --gc-sections drops them from the image. A row is added here only
+# for an exact (file, lint) pair that needs one.
+
+[[ci.hygiene.allow_crate_root]]
+files = ["modules/common/shape.rs"]
+lints = ["unexpected_cfgs"]
+reason = """The panel build compiles the complex shapers out with `feature = "panel"`; prism_compile, prism_html5lib and prism_parsing mount shape.rs and have no panel variant to declare the feature."""
+
+[[ci.hygiene.allow_crate_root]]
+files = ["modules/common/anim.rs", "modules/common/inline.rs", "modules/common/layout.rs", "modules/common/video_draw.rs", "modules/app/prism_session/mod.rs"]
+lints = ["clippy::manual_clamp"]
+reason = """A PIC module links no panic: at opt level `z` rustc outlines `Ord::clamp` with its assertion, so these files clamp with `max` then `min` everywhere."""
+
+# This glob is also the shadow materialisation guard: a primary-only checkout
+# has no matching script, and the no-vacuous-phase rule fails the gate.
+[ci.test]
+scripts = ["tests/e2e/*.sh"]

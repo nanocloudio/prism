@@ -1,0 +1,24 @@
+version = "0.1.0"
+hardware_targets = ["wasm", "bcm2712", "linux"]
+
+[build]
+opt_level = "z"
+
+# The document timeline's clock for a live display: time is in-band, so a graph whose session runs
+# CSS animations and transitions wires this module's `clock` to the
+# session's `clock` input where no sink's stream time is the authority.
+# Every `interval_ms` (16 by default) of monotonic time it sends one FMP
+# `clock.time` message whose payload is the time since it started, in
+# microseconds (u64 LE). A tick the session has not taken yet is not
+# repeated: when the channel is full, the next tick carries the time then,
+# so the session's frames pace the clock and nothing queues. It reads no
+# wall clock.
+
+# out[0]: `clock.time` messages to the session's `clock`.
+[[ports]]
+name = "clock"
+direction = "output"
+content_type = "FmpMessage"
+
+[observability]
+exempt = "app-plane module; a clock source whose ticks the session's frames show"

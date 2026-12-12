@@ -1,0 +1,108 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "wasm", "linux"]
+
+# Built for size, as the compiler is (and not `z`, for the compiler's reason).
+[build]
+opt_level = "z"
+
+# Prism's document front end, named for its
+# first work: wired in front of `prism_compile`, it judges each document the
+# compiler compiles and hands it the verdict on `front`
+# (modules/common/front_page.rs): an HTML document's text, read as the HTML
+# input stream reads it (modules/common/html_input.rs: byte order mark,
+# prescan, `<meta charset>`, the Encoding Standard's decoders, newlines made
+# LF) with the encoding it found; an HTML document whose bytes it cannot
+# decode, refused (its diagnostics); an SVG document refused, or the page
+# it is lowered to (svgdoc.rs: parsed as XML, its `<style>`,
+# `<?xml-stylesheet?>` and XHTML `<link>` sheets cascaded with its
+# presentation attributes and `style`, its root one picture) with the map
+# that takes the compiler's diagnostics back to the SVG. A text or a page
+# carries the named character references it could hold, resolved from the
+# standard's table (modules/common/entities.rs). The compiler links no XML
+# parser, no SVG cascade, no decoder and neither table; it reads no
+# document without this front end.
+#
+# At build time (`request_in` not wired) it judges `input` once and
+# finishes; the `prism_compile` stack wires it so. As a service
+# (`request_in` wired) the requests meant for the compiler come to it
+# first: it relays every record unchanged on `request_out` to the
+# compiler's `request_in` (the compiler answers the requester itself),
+# keeps a copy of the compiler's document (modules/common/front_end.rs:
+# `document.open`, `document.style`, `document.html`), and judges what each
+# call compiles, naming the call. One requester at a time.
+#
+# Params: input, the document (the compiler's `input`); viewport, the
+# viewport an SVG document is laid out in, `<width>x<height>` in CSS px
+# (default: the root's own size, else its `viewBox`'s, else 300 x 150);
+# root, the directory an absolute URL path (`/css/support/a.css`) resolves
+# under, as the compiler's `root`; emit, the compiler's `emit` (`pictures`:
+# the input is a sprite the compiler reads itself).
+#
+# A document named by an http(s) URL is read through the
+# loader (`prism_loader`) on `fetch_out` and `fetch_in`, as the
+# compiler reads a stylesheet (`fetch.rs`, its reader): a CALL whose target
+# is the URL, its destination `document`. Served as `text/html`, it is read
+# in the `charset` its `Content-Type` names (certain; the byte order mark
+# still wins) or else as a file is; served as anything else, refused. Its
+# redirects followed, the URL they ended at is its name and its base: sent
+# the compiler ahead of the verdict (`front_page.rs` `BASE`). Unwired, or
+# the loader's refusal or a failed fetch, is a refusal at its start.
+
+[[resources]]
+requires_contract = "fs"
+access = "read"
+
+# in[0]: requests meant for the compiler (`exchange`, verb 0).
+[[ports]]
+name = "request_in"
+direction = "input"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+# out[0]: a verdict for each compile, to the compiler's `front`.
+[[ports]]
+name = "front"
+direction = "output"
+content_type = "OctetStream"
+required = true
+buffer_size = 65536
+
+# out[1]: the requests, relayed unchanged to the compiler's `request_in`.
+[[ports]]
+name = "request_out"
+index = 1
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+# out[2] and in[1]: the loader, for a document named by an http(s) URL.
+[[ports]]
+name = "fetch_out"
+index = 2
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[[ports]]
+name = "fetch_in"
+index = 1
+direction = "input"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[observability]
+exempt = "a front end of the compiler, whose every answer carries its own outcome"
+
+# A service's document may be an asset (`${asset:<name>}`), as the
+# compiler's.
+[[params]]
+name = "input"
+asset = true

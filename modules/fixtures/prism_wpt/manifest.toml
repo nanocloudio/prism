@@ -1,0 +1,104 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# Built for size: it links layout and Fluxor's rasteriser, as the
+# interactive session does. The compiler is a module of its own beside it
+# (`prism_compile` as a service): with it, the oracle passed Fluxor's 512
+# KiB module image (539,664 B, 2026-12-01). It runs a suite, so throughput
+# is not what anything waits on.
+[build]
+opt_level = "z"
+
+# The tier profile is the build's variant: `interactive` (the
+# default) or `panel`, which a graph selects with `variant: panel`. A batch
+# runs for one profile: the case's files are compiled for it (`profile`),
+# and laid out and drawn with its capacities (`modules/common/profile.rs`).
+[[variant]]
+name = "interactive"
+features = []
+default = true
+
+[[variant]]
+name = "panel"
+features = ["panel"]
+
+# The WPT reftest oracle. Reads a
+# batch of case records on `cases`, one a line, and answers one verdict
+# line per case on `report`, in order, then a summary line and its exit
+# code on `exit`. One process serves the whole batch: the glyph packs are
+# loaded once, and the renderer made once on the heap. Each file is
+# compiled by `prism_compile` serving the graph:
+# the oracle calls it over `exchange` (modules/common/call.rs,
+# front_end.rs), `document.open` with the file's path on `compile`, and
+# takes the answer on `compiled`: the image as its body, or a failure's
+# outcome (FAILED, NOT_FOUND, TOO_LARGE) with the diagnostics. The graph
+# gives the compiler
+# the profile, the WPT checkout as `root`, the user agent's generic
+# families, scale 1, the 800 x 600 viewport and a step budget.
+#
+# A case line (written by the driver):
+#   <n> then n comparisons, each
+#   <rel> <max_lo> <max_hi> <total_lo> <total_hi> <lhs> <rhs>
+# separated by spaces: `rel` is `==` (match) or `!=` (mismatch); the four
+# numbers are the WPT `fuzzy` the pair allows (largest channel difference,
+# pixels differing; all 0 for exact); `lhs` and `rhs` are absolute paths.
+# Each file is compiled at an 800 x 600 viewport, ratio 1, for the build's
+# profile, drawn by Fluxor's rasteriser, and compared as 8-bit RGB.
+#
+# A verdict line: `<V> <detail>`, V one of P (pass), F (fail, or a refusal
+# without a location), R (refused with a location), T (stopped on a bound:
+# a step budget, a file or image larger than the oracle holds, a frame
+# larger than the renderer holds). The detail names the file and the first
+# diagnostic or the difference found.
+#
+# Params: fonts, the glyph packs (comma-separated, `${asset:...}`) text is
+# drawn with: the compiler's `fonts`, in the same order.
+
+[[resources]]
+requires_contract = "fs"
+access = "read"
+
+[[ports]]
+name = "cases"
+direction = "input"
+content_type = "OctetStream"
+buffer_size = 65536
+
+[[ports]]
+name = "report"
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 16384
+
+[[ports]]
+name = "exit"
+index = 1
+direction = "output"
+content_type = "OctetStream"
+buffer_size = 16
+
+# in[1]: the compiler's answers (`prism_compile`'s `response_out`).
+[[ports]]
+name = "compiled"
+index = 1
+direction = "input"
+content_type = "ExchangeResponse"
+max_record = 8192
+buffer_size = 65536
+
+# out[2]: calls to the compiler (`prism_compile`'s `request_in`):
+# `document.open`, a file's path as the body.
+[[ports]]
+name = "compile"
+index = 2
+direction = "output"
+content_type = "ExchangeRequest"
+max_record = 8192
+buffer_size = 16384
+
+[observability]
+exempt = "conformance fixture; its verdict stream and exit port are the recorded evidence"
+
+[[params]]
+name = "fonts"
+asset = true

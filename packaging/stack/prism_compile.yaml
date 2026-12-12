@@ -1,0 +1,120 @@
+# Prism's document compiler as a build-time stack: an application's HTML and
+# CSS in, a document image out.
+#
+# Fits the `document_compiler` name a graph's asset builds through
+# (`build: "@document_compiler"`), which follows Fluxor's build-step
+# interface: `input` is the absolute path of the asset's `from` (here the
+# document's HTML; the stylesheets it links are read beside it); `output`
+# carries the image, `diagnostics` one line per error, and `exit` the exit
+# code, 0 for an image.
+#
+# `prism_svgdoc`, the document front end, reads `input` first and hands
+# the compiler its verdict on `front`: an HTML document's
+# text, decoded to UTF-8 (the input stream); a document refused, with its
+# diagnostics; or the page an SVG document is lowered to. A module of its
+# own, so the compiler links no XML parser, decoder or the standard's
+# tables of encodings and character references.
+stack: prism_compile
+version: 0.1.0
+
+params:
+  input:
+    type: string
+    required: true
+    example: /srv/documents/album_browser.html
+  # The glyph packs the document's `@font-face` files were baked into
+  # comma-separated, in the order the session takes them.
+  fonts:
+    type: string
+    default: ""
+  # The device pixel ratios the build serves.
+  scales:
+    type: string
+    default: "1"
+  # The tier profile the image is compiled for (`panel` or `interactive`,
+  # modules/common/profile.rs): the capacities of the session that will
+  # run it. A session refuses an image compiled for a larger profile.
+  profile:
+    type: string
+    default: interactive
+  # What the build writes: `image` (the document image), `paths` (its
+  # path pack, `VideoDraw` PATH_PACK: every picture's paths, for a consumer
+  # to hold in place, as a panel's driver holds it through a `pack` param;
+  # the session references it with `draw_paths_held`), or `pictures`
+  # (`input` is an SVG sprite: its picture pack, `picture_pack` PPK1, an
+  # entry for each `<symbol id>`, built once and shared by the documents
+  # that use it and by non-Prism consumers).
+  emit:
+    type: string
+    default: image
+  # Picture packs (`emit: pictures` assets, comma-separated) whose entries
+  # the document's `<use href="sprite.svg#name">` pictures are drawn as,
+  # where the consumer holds the pack (`draw_pictures_held`).
+  pictures:
+    type: string
+    default: ""
+  # The draw consumer's operations, as its port's `ops` facts name them
+  # (comma-separated; empty: every one). What it lacks is lowered (pictures
+  # baked at the profile's ratios, `currentColor` resolved) or refused with
+  # its location.
+  ops:
+    type: string
+    default: ""
+  # The user agent's settings for generic families: comma-separated
+  # `<generic>[+<generic>...]=<sha256>[+<sha256>...]`, a CSS generic family (`serif`,
+  # `monospace`, ...) or `default` (the initial `font-family`) and the
+  # SHA-256 of each font file whose glyph pack `fonts` gives. Empty: generic
+  # families are refused with their location.
+  ua_generic:
+    type: string
+    default: ""
+  # Content laid out but not drawn yet, comma-separated (empty: refused
+  # with its location, as everything Prism cannot draw is): `images`, an
+  # `<img src>` naming a PNG, JPEG, GIF or WebP file, laid out at the
+  # natural size its header gives and drawn as an empty box until raster
+  # decoding lands, with a warning for each.
+  placeholders:
+    type: string
+    default: ""
+  # `decode`: an `<img src>` naming a PNG, JPEG, GIF or WebP file is a
+  # raster image: laid out at the natural size its header
+  # gives, named as a resource the session reads while it runs, and drawn
+  # from the pixels an image decoder the graph wires (the session's
+  # `decode` and `decoded`) answers with. Empty: refused with its
+  # location, unless `placeholders` names `images`.
+  images:
+    type: string
+    default: ""
+
+  # The viewport an SVG document is laid out in, `<width>x<height>` CSS px
+  # (its root's `100%`). Empty: the root's own size, else its
+  # `viewBox`'s, else 300x150. An HTML document ignores it.
+  viewport:
+    type: string
+    default: ""
+
+exports:
+  output: prism_compile.output
+  diagnostics: prism_compile.diagnostics
+  exit: prism_compile.exit
+
+modules:
+  - name: prism_svgdoc
+    input: ${param:input}
+    viewport: ${param:viewport}
+    emit: ${param:emit}
+  - name: prism_compile
+    input: ${param:input}
+    fonts: ${param:fonts}
+    scales: ${param:scales}
+    profile: ${param:profile}
+    emit: ${param:emit}
+    pictures: ${param:pictures}
+    ops: ${param:ops}
+    ua_generic: ${param:ua_generic}
+    placeholders: ${param:placeholders}
+    images: ${param:images}
+
+wiring:
+  - from: prism_svgdoc.front
+    to: prism_compile.front

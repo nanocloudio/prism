@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="168" height="112" viewBox="0 0 480 320">
+  <style>
+    .frame { fill: #F5F5F5; stroke: #37474F; stroke-width: 4; }
+    .dot { stroke: #0D47A1; stroke-width: 3; }
+  </style>
+  <rect class="frame" x="8" y="8" width="464" height="304" rx="16"/>
+  <circle class="dot" cx="128" cy="160" r="72" fill="#1E88E5"/>
+  <rect class="bar" x="240" y="96" width="176" height="112" fill="#43A047"/>
+  <path class="tri" d="M240 288 L328 232 L416 288 Z" fill="#FB8C00"/>
+</svg>

@@ -1,0 +1,194 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "wasm", "linux"]
+
+# Built for size, as the session and the oracle are: at the default `-O`
+# the compiler's image was 512,373 B of Fluxor's old 512 KiB region
+# (2026-12-03, AArch64), at `s` 383,085 B. Not `z` yet: since Fluxor
+# dd46939c a `match` stays a switch at `z`, but `z` still leaves promoted
+# references to constants (a slice compared with a `const` slice) as
+# absolute pointers in `.data.rel.ro`, and outlines `clamp` and divisions
+# with their panics (2026-12-06, the compiler, `prism_svgdoc`, the session
+# and the oracle on AArch64). A compile is bounded by its driver steps
+# (`budget`), never by time.
+[build]
+opt_level = "z"
+
+# Prism's document compiler: an application's
+# HTML and a CSS subset in, a document image out, read in place by
+# prism_session. It runs at build time as Prism's `prism_compile` stack, the
+# provider of the `document_compiler` bound name a graph's asset names with
+# `build: "@document_compiler"`.
+#
+# Params (PIC schema via define_params!): input, the absolute path of the
+# document's HTML. Stylesheets it links (`<link rel="stylesheet">`) are read
+# beside it; `<style>` blocks are read in place. fonts, the glyph packs the
+# graph baked from the document's `@font-face` files, comma-separated
+# paths (`${asset:<name>}` of `@font_baker` assets declared before the
+# document); a rule binds to the pack baked from its `src` by the file's
+# SHA-256, so the compiler reads each `src` too. The session takes the same
+# packs in the same order. scales, the device pixel ratios the build serves
+# (default "1"): every size text is drawn at must have a strike at each.
+# profile, the tier profile the image is compiled for (`panel` or
+# `interactive`, default `interactive`; modules/common/profile.rs): the
+# image must fit that profile's session capacities, and records it.
+# ua_generic, the user agent's settings for generic families:
+# comma-separated `<generic>[+<generic>...]=<sha256>[+<sha256>...]`, each
+# a CSS generic family (`serif`, `sans-serif`, `monospace`, ...) or `default` (the
+# initial `font-family`) and the SHA-256 of each font file whose pack
+# `fonts` gives (as `@font-face` binds a `src`). Which font a generic family
+# is, is the user agent's choice, so a document using it conforms; a
+# generic family not given is refused (default: none given).
+# Documents are the document front end's, `prism_svgdoc`, wired in front
+# of the compiler (as the `prism_compile` stack wires it): it sniffs each
+# document and hands the compiler its verdict on `front` (`front_page.rs`).
+# An HTML document comes as its text, decoded to UTF-8 and preprocessed
+# (the input stream, `html_input.rs`), with the encoding it was read in
+# and the named character references it could hold; an SVG document as a
+# page holding its root as one picture, its own stylesheets applied, whose
+# diagnostics the compiler maps back to the SVG. Without it, only a sprite
+# (`emit: pictures`) is read; any other input is refused.
+#
+# Ports: `output` carries the image once the compile succeeds; `diagnostics`
+# carries one line per error, `file:line:col: error: message`; `exit` carries
+# the exit code (i32 LE), 0 for an image and 1 for errors. Then it finishes.
+#
+# A service, when `response_out` is wired: the
+# run-time front end of a graph whose session takes its document while it
+# runs, a provider of Fluxor's `exchange`. A request on
+# `request_in` is a CALL with no binding (verb 0) whose `target` names the
+# operation and whose body is its argument (modules/common/front_end.rs):
+# `document.open`, a path to compile (no body: `input`, or the file last
+# opened); `document.style`, an author stylesheet after the document's own;
+# `document.html`, the document's text in place of its file (its links
+# still read beside `input`). Each is collected whole, one at a time
+# (another meanwhile is answered BUSY), compiled, and answered: the image
+# as the response body (`content-type`
+# application/vnd.nanocloud.prism.document-image, `content-length`) under
+# the requester's credit; or, RAISED, FAILED (`error` invalid: the
+# diagnostics as the body), NOT_FOUND (not_found), TOO_LARGE (too_large, or
+# budget), REFUSED (unsupported: a target it does not serve). It never
+# finishes. root, the directory an absolute URL
+# path (`/fonts/ahem.css`) resolves under (default: none, such a URL is
+# refused); slice, the driver steps a module step takes (default 1); budget,
+# the steps a compile may take before it is answered as stopped (default
+# 0, no bound).
+#
+# Picture packs: with `emit: pictures`, `input` is an
+# SVG sprite and the output is its picture pack (`picture_pack`, PPK1) in
+# place of an image: an entry for each `<symbol id>` with a `viewBox`, its
+# shapes lowered as a document's `<use>` of it would be at the viewBox's
+# size, named by `id`, its paths shared, the sprite's SHA-256 its source
+# digest; what a path cannot draw is refused where its symbol is.
+# pictures, comma-separated picture packs a document draws entries of: a
+# picture that is a `<use href="file.svg#name">` of a sprite whose pack is
+# given, and whose shapes are that entry's under one scale, records the
+# entry (pack digest, entry, destination) beside its paths, for a consumer
+# that holds the pack (`draw_pictures_held`).
+
+[[resources]]
+requires_contract = "fs"
+access = "read"
+
+# in[0]: a service's requests (`exchange`, verb 0): `document.open`,
+# `document.style`, `document.html`, and the requester's credit.
+[[ports]]
+name = "request_in"
+direction = "input"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[[ports]]
+name = "output"
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+[[ports]]
+name = "diagnostics"
+index = 1
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+[[ports]]
+name = "exit"
+index = 2
+direction = "output"
+content_type = "OctetStream"
+required = false
+
+# in[1]: the document front end's verdict on each document
+# (`prism_svgdoc`'s `front`): an HTML document's text, refused (its
+# diagnostics), the page an SVG document is lowered to, or the file to read
+# itself (a sprite). Wired, every compile waits for it.
+[[ports]]
+name = "front"
+index = 1
+direction = "input"
+content_type = "OctetStream"
+required = false
+buffer_size = 65536
+
+# out[3]: a service's answers (`exchange`): a HEAD, then the body in BODY
+# records under the requester's credit.
+[[ports]]
+name = "response_out"
+index = 3
+direction = "output"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 65536
+
+# out[4] and in[2]: the loader (`prism_loader`),
+# optional. A stylesheet, picture or font a document names by an http(s)
+# URL is a CALL on `fetch_out` (verb 0, no binding; `target` the URL, meta
+# `base` the document's `file:` URL and `destination` `style`, `image` or
+# `font`), its answer's body read as the file's would be. Unwired, such a
+# URL is refused with its location.
+[[ports]]
+name = "fetch_out"
+index = 4
+direction = "output"
+content_type = "ExchangeRequest"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[[ports]]
+name = "fetch_in"
+index = 2
+direction = "input"
+content_type = "ExchangeResponse"
+required = false
+max_record = 8192
+buffer_size = 16384
+
+[observability]
+exempt = "a build-time tool, or a graph's front end whose every answer carries its own outcome"
+
+# Params that take built assets (`${asset:<name>}`): `asset://<name>` on Linux
+# and in a wasm bundle, read through the `fs` contract; a
+# program of the instance on a microcontroller, read in place.
+[[params]]
+name = "fonts"
+asset = true
+
+# `fonts` given a list asset (`${asset:<list>}`, the CLI's repeatable
+# --font): the same comma-separated packs. A graph gives one of the two.
+[[params]]
+name = "font_packs"
+asset = "list"
+
+# The picture packs whose entries a document's `<use>`s may be drawn
+# as: `emit: pictures` assets built from the sprites it uses.
+[[params]]
+name = "pictures"
+asset = true
+
+# A service's document may be an asset (`${asset:<name>}`).
+[[params]]
+name = "input"
+asset = true

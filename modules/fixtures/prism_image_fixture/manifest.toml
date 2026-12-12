@@ -1,0 +1,48 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# An image decoder for the host builds, until
+# Spectra serves one on Linux: an `exchange` provider that
+# answers a decode request from a precomputed decode. A request's body (the
+# encoded image, as prism_loader sends it) is hashed (64-bit FNV-1a); the
+# answer is the file `<dir>/<hash in 16 hex digits>.srf`, a `VideoRaster`
+# record (its SRF1 header at natural size, then straight-alpha RGBA8), as
+# a script wrote it from the reference browser's own decode
+# (`createImageBitmap`, the browser's decoder). A body it has no file
+# for is `REFUSED` (with `error` `no-fixture`), a body past `max_bytes`
+# `TOO_LARGE`; a request whose `accept` is not RGBA8 is `REFUSED`. One
+# request at a time; another while one is served is `BUSY`.
+#
+# With `fixed` it is the fixed-image test handler: every request
+# with an RGBA8 `accept` is answered that one `.srf` file, whatever its
+# body and type, so a graph binds it to a MIME type in prism_loader
+# (`handle_types`) and a document draws what Prism never decoded.
+#
+# Params: dir, the fixtures' directory (absolute, or relative to the
+# working directory); max_bytes, the largest body taken (default 2 MiB);
+# fixed, one `.srf` answered for every body (absolute).
+
+[[resources]]
+requires_contract = "fs"
+access = "read"
+
+# in[0]: decode requests (`ExchangeRequest`, verb 0).
+[[ports]]
+name = "request_in"
+direction = "input"
+content_type = "ExchangeRequest"
+required = true
+max_record = 8192
+buffer_size = 16384
+
+# out[0]: answers.
+[[ports]]
+name = "response_out"
+direction = "output"
+content_type = "ExchangeResponse"
+required = true
+max_record = 8192
+buffer_size = 16384
+
+[observability]
+exempt = "fixture: a stand-in decoder for the host lanes"
