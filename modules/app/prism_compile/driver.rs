@@ -1458,6 +1458,11 @@ impl Driver {
         let mut p = [0u8; MAX_PATH];
         let path = self.c.face_path(k);
         let n = path.len().min(MAX_PATH);
+        // None of its `src` entries loads: nothing to read.
+        if n == 0 {
+            self.item += 1;
+            return;
+        }
         crate::document::fixed::put(&mut p, 0, crate::document::fixed::at(path, ..n));
         // A nested document's font goes for it (CORS against its origin).
         self.rd.set_doc(self.c.doc_base(self.c.face_pos(k)));
@@ -1481,13 +1486,18 @@ impl Driver {
         }
         self.item += 1;
         let face = core::mem::replace(&mut self.face, Sha256::new());
+        // A file not there fails as the reference browser fails a load
+        // (`face_digest`: the next `src` entry); an http(s) fetch that fails
+        // is refused, as the network need not fail for the browser.
         if got == Got::Failed && self.rd.why != fetch::Why::None {
             let why = self.why(*msg!(b"cannot read the picture "));
             self.c.face_error(k, &why);
             return;
         }
         let digest = matches!(got, Got::Done(_)).then(|| face.finalize());
-        self.c.face_digest(k, digest);
+        if self.c.face_digest(k, digest) {
+            self.item = k;
+        }
     }
 
     fn compile(&mut self) {

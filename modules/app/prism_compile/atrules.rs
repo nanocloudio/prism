@@ -166,7 +166,9 @@ impl C {
                     _ => {
                         self.error(
                             pos,
-                            msg!(b"an `@supports` condition Prism cannot answer as the browser does"),
+                            msg!(
+                                b"an `@supports` condition Prism cannot answer as the browser does"
+                            ),
                         );
                         continue;
                     }

@@ -2992,7 +2992,7 @@ impl Tree {
                 Kind::Text => {
                     // Its max-content width, and its height on one such
                     // line (an empty block has no line box).
-                    let (_, max) = self.text_widths(i);
+                    let max = self.text_width(i, false);
                     (max, self.text_height(i, max))
                 }
                 Kind::Image | Kind::Run => continue,
@@ -4121,7 +4121,7 @@ impl Tree {
         let e = self.ext_of(i).inner();
         let eh = e[1] + e[3];
         let w = match n.kind {
-            Kind::Text => self.text_widths(i).0,
+            Kind::Text => self.text_width(i, true),
             Kind::Box | Kind::Run | Kind::RowGroup | Kind::TableRow => 0,
             // Its columns at their least.
             Kind::Table => self.table_grid(i, Some(0), false).1,

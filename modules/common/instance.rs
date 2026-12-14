@@ -355,55 +355,105 @@ pub fn compose(
     height: i32,
     ui: &mut Interaction,
 ) -> u16 {
-    let bounds = Rect::px(0, 0, width, height);
-    // A page's area, inside its margins.
-    let bounds = match super::layout::PAGED {
-        true => Rect {
-            x: t.page_at[0],
-            y: t.page_at[1],
-            ..bounds
-        },
-        false => bounds,
-    };
-    let mut ring = NONE;
-    // Each window is placed for the offsets now from the last frame's
-    // layout, so a scrolled frame is built once. Where that guess is out
-    // (a list that changed, a first frame), a window is placed from the
-    // layout before it, so the second build has what is in view; the third
-    // covers a ring revealed past it.
-    ui.windows.place(&ui.scrolls);
-    // Each scrolled container's anchor in the tree as last laid out
-    // (`snap.rs`): where it is kept after this layout.
+    let mut c = Composing::begin(t, ui, width, height);
+    loop {
+        c.build(doc, t, model, ui);
+        if let Some(ring) = c.layout(t, ui) {
+            return ring;
+        }
+    }
+}
+
+/// A composition under way (`compose`), a part a call, so the session
+/// builds and lays out a frame in separate steps: `begin`, then `build`
+/// and `layout` in turn until `layout` gives the ring.
+#[derive(Clone, Copy)]
+pub struct Composing {
+    bounds: Rect,
+    width: i32,
+    height: i32,
+    pass: u8,
+    /// Each scrolled container's anchor in the tree as last laid out
+    /// (`snap.rs`): where it is kept after this layout.
     #[cfg(not(feature = "panel"))]
-    let anchors = super::layout::Anchors::select(t);
+    anchors: super::layout::Anchors,
     #[cfg(not(feature = "panel"))]
-    let mut glide = NONE;
-    for _pass in 0..3 {
-        build(doc, t, model, width, height, &ui.windows, &mut ui.time);
+    glide: u16,
+}
+
+impl Composing {
+    /// Start composing `t` on a `width` x `height` surface.
+    pub fn begin(t: &Tree, ui: &mut Interaction, width: i32, height: i32) -> Composing {
+        let bounds = Rect::px(0, 0, width, height);
+        // A page's area, inside its margins.
+        let bounds = match super::layout::PAGED {
+            true => Rect {
+                x: t.page_at[0],
+                y: t.page_at[1],
+                ..bounds
+            },
+            false => bounds,
+        };
+        // Each window is placed for the offsets now from the last frame's
+        // layout, so a scrolled frame is built once. Where that guess is
+        // out (a list that changed, a first frame), a window is placed from
+        // the layout before it, so the second build has what is in view;
+        // the third covers a ring revealed past it.
+        ui.windows.place(&ui.scrolls);
+        Composing {
+            bounds,
+            width,
+            height,
+            pass: 0,
+            #[cfg(not(feature = "panel"))]
+            anchors: super::layout::Anchors::select(t),
+            #[cfg(not(feature = "panel"))]
+            glide: NONE,
+        }
+    }
+
+    /// Build the tree from `doc` and `model`.
+    pub fn build(&mut self, doc: &Doc, t: &mut Tree, model: &Model, ui: &mut Interaction) {
+        build(
+            doc,
+            t,
+            model,
+            self.width,
+            self.height,
+            &ui.windows,
+            &mut ui.time,
+        );
         // Offsets the model sets by `data-scroll` names, where it changed.
         #[cfg(not(feature = "panel"))]
-        if _pass == 0 {
-            glide = ui
+        if self.pass == 0 {
+            self.glide = ui
                 .bound
                 .bind(t, |k| model.int(k), &mut ui.scrolls, ui.time.now);
         }
-        ring = settle(t, bounds, ui);
-        if !t.want_windows(&mut ui.windows) {
-            break;
+    }
+
+    /// Lay the tree out: the node to ring with focus once composed, `None`
+    /// while a windowed list needs it built again.
+    pub fn layout(&mut self, t: &mut Tree, ui: &mut Interaction) -> Option<u16> {
+        #[allow(unused_mut, reason = "a panel keeps no scroll anchors")]
+        let mut ring = settle(t, self.bounds, ui);
+        self.pass += 1;
+        if t.want_windows(&mut ui.windows) && self.pass < 3 {
+            return None;
         }
+        // Content that moved above an anchor moves its container with it.
+        #[cfg(not(feature = "panel"))]
+        if self.anchors.adjust(t, &mut ui.scrolls) {
+            ring = settle(t, self.bounds, ui);
+        }
+        // A smooth scroll still on its way wants the next tick.
+        #[cfg(not(feature = "panel"))]
+        if self.glide != NONE {
+            ui.time.active = true;
+            ui.time.animated(self.glide);
+        }
+        Some(ring)
     }
-    // Content that moved above an anchor moves its container with it.
-    #[cfg(not(feature = "panel"))]
-    if anchors.adjust(t, &mut ui.scrolls) {
-        ring = settle(t, bounds, ui);
-    }
-    // A smooth scroll still on its way wants the next tick.
-    #[cfg(not(feature = "panel"))]
-    if glide != NONE {
-        ui.time.active = true;
-        ui.time.animated(glide);
-    }
-    ring
 }
 
 /// The records each windowed list in view needs that the model does not

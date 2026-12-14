@@ -37,6 +37,14 @@ mod lang_data;
 /// for it.
 const GRADIENT: &[u8] = msg!(b"a glyph its colour font has no colour drawing for in its pack (`font_bake` leaves out what it cannot draw yet: a gradient, until Fluxor's F-6), which a browser draws");
 
+/// A character drawn from no face of its font (`check_text` names it).
+const MISSING: &[u8] = msg!(b"a character none of its fonts has, nor the user agent's (a browser draws it from another font, or as a missing glyph): ");
+/// A family the reference browser finds installed, which the build lacks.
+/// A cluster the session would draw from another face than the browser.
+const FACE_ORDER: &[u8] =
+    msg!(b"a character a browser draws from another face than Prism's face order");
+const UNRESOLVED: &[u8] = msg!(b"its `font-family` names a family a browser finds installed, which the build's `ua_generic` does not give: ");
+
 /// The most code points of a grapheme cluster checked as one (the longest
 /// emoji ZWJ sequences have ten); a longer one is checked in pieces.
 const CLUSTER: usize = 32;
@@ -49,7 +57,7 @@ pub const MAX_PATH: usize = 240;
 const MAX_FAMILIES: usize = 8;
 const MAX_SCALES: usize = 8;
 /// Faces the user agent's settings give in all (`ua_generic`).
-const MAX_UA: usize = 16;
+const MAX_UA: usize = 32;
 
 // The generic families the user agent's settings may give (CSS Fonts 4
 // §4.2, in this order), and `default`: the initial `font-family`.
@@ -74,6 +82,7 @@ fluxor_rt::name_table!(
     ]
 );
 const UA_DEFAULT: u8 = 13;
+const UA_BULLET: u8 = 14;
 
 /// `font-style`.
 pub const FS_NORMAL: u8 = 0;
@@ -90,17 +99,32 @@ pub struct FaceRule {
     path_len: usize,
     wmin: u16,
     wmax: u16,
+    /// `font-style`: italic, or an oblique range in thousandths of a
+    /// degree (normal is `oblique 0deg`, as the reference engine holds it).
     style: u8,
+    amin: i32,
+    amax: i32,
+    /// `src`, and where in it the next entry to load begins.
+    src: Span,
+    next: u32,
     /// `font-stretch`, a range in 64ths of a percent, as the reference engine holds it.
     smin: u16,
     smax: u16,
     /// `unicode-range`: `nr` ranges of code points (none: every one).
     ranges: [(u32, u32); MAX_RANGES],
     nr: u8,
-    /// The pack baked from its file (`NO_FACE` until matched).
+    /// The pack baked from its file (`NO_FACE` until matched; `FAILED`:
+    /// no entry of its `src` loads).
     pack: u8,
     pos: u32,
 }
+
+/// A face none of whose `src` entries loads: matched as any face, and
+/// where it is the nearest its family draws nothing (the reference
+/// engine's failed user font entry).
+const FAILED: u8 = 0xFE;
+/// The oblique angle `oblique` alone stands for, in thousandths of a degree.
+const OBLIQUE_DEFAULT: i32 = 14_000;
 
 /// Most ranges of one `unicode-range`.
 const MAX_RANGES: usize = 8;
@@ -114,6 +138,10 @@ const FACE_RULE0: FaceRule = FaceRule {
     wmin: 400,
     wmax: 400,
     style: FS_NORMAL,
+    amin: 0,
+    amax: 0,
+    src: Span { s: 0, n: 0 },
+    next: 0,
     smin: STRETCH_NORMAL,
     smax: STRETCH_NORMAL,
     ranges: [(0, 0); MAX_RANGES],
@@ -162,14 +190,20 @@ pub struct Computed {
     pub size: i32,
     pub weight: u16,
     pub style: u8,
+    /// Its oblique angle in thousandths of a degree.
+    pub angle: i32,
     /// `font-stretch`, in 64ths of a percent.
     pub stretch: u16,
     pub flags: u8,
     /// `font-feature-settings` (a span; empty is `normal`).
     pub settings: Span,
-    /// `font-synthesis`: weight and style allowed.
+    /// `font-synthesis`: weight and style allowed; `oblique-only`.
     pub synth_weight: bool,
     pub synth_style: bool,
+    pub oblique_only: bool,
+    /// Its size is a keyword's, or relative to one (`em`, `%`): the
+    /// reference browser sizes it from its generic's default (T4.1.137).
+    pub kw: bool,
     /// `line-height`: `normal` (0, 0), a length (fx, 0), or a number
     /// (0, thousandths), which inherits as the number.
     pub lh_fx: i32,
@@ -182,11 +216,14 @@ pub const COMPUTED0: Computed = Computed {
     size: 16 * FX,
     weight: 400,
     style: FS_NORMAL,
+    angle: 0,
     stretch: STRETCH_NORMAL,
     flags: 0,
     settings: Span { s: 0, n: 0 },
     synth_weight: true,
     synth_style: true,
+    oblique_only: false,
+    kw: true,
     lh_fx: 0,
     lh_num: 0,
 };
@@ -243,6 +280,21 @@ fn keyword_size(v: &[u8]) -> Option<i32> {
         "xxx-large" => 48,
         _ => return None,
     })
+}
+
+/// Whether a `font-size` is a keyword or relative to a parent's that is
+/// (`em`, `%`, `larger`, `smaller`: no other unit in it).
+fn size_kw(v: &[u8], parent: bool) -> bool {
+    let other = v.windows(2).any(|w| {
+        w[0].is_ascii_alphabetic()
+            && w[1].is_ascii_alphabetic()
+            && w != b"em"
+            && w != b"ca"
+            && w != b"al"
+            && w != b"lc"
+    });
+    keyword_size(v).is_some()
+        || parent && (words(b"larger smaller", v) || !other && !v.ends_with(b"Q"))
 }
 
 /// A decimal number in thousandths: `1.5` is 1500.
@@ -416,13 +468,41 @@ fn ranges_of(v: &[u8], out: &mut [(u32, u32); MAX_RANGES]) -> Option<u8> {
     Some(n as u8)
 }
 
-fn font_style(v: &[u8]) -> Option<u8> {
-    match as_word(v) {
-        "normal" => Some(FS_NORMAL),
-        "italic" => Some(FS_ITALIC),
-        "oblique" => Some(FS_OBLIQUE),
-        _ => None,
+/// A `font-style`: `normal`, `italic` or `oblique` with up to two angles
+/// in `deg` (CSS Fonts 4 §2.4, §4.3), as (style, low, high) in thousandths
+/// of a degree, `oblique 0deg` being normal. `Err(true)`: the reference browser
+/// does not parse it (dropped); `Err(false)`: an angle Prism does not read.
+fn font_style(v: &[u8]) -> Result<(u8, i32, i32), bool> {
+    let mut parts = v.split(|&c| is_space(c)).filter(|p| !p.is_empty());
+    let style = match parts.next().map(as_word) {
+        Some("normal") => FS_NORMAL,
+        Some("italic") => FS_ITALIC,
+        Some("oblique") => FS_OBLIQUE,
+        _ => return Err(true),
+    };
+    let mut a = [OBLIQUE_DEFAULT; 2];
+    let mut n = 0;
+    for p in parts {
+        if style != FS_OBLIQUE || n == 2 {
+            return Err(true);
+        }
+        let m = milli(p.strip_suffix(b"deg").ok_or(false)?).ok_or(false)?;
+        if !(-90_000..=90_000).contains(&m) {
+            return Err(true);
+        }
+        a[n] = m;
+        n += 1;
     }
+    let (lo, hi) = if n == 2 {
+        (a[0].min(a[1]), a[0].max(a[1]))
+    } else {
+        (a[0], a[0])
+    };
+    Ok(match style {
+        FS_OBLIQUE if lo == 0 && hi == 0 => (FS_NORMAL, 0, 0),
+        FS_OBLIQUE => (FS_OBLIQUE, lo, hi),
+        s => (s, 0, 0),
+    })
 }
 
 /// A `line-height`: `normal`, a number, a length or a percentage, as
@@ -451,8 +531,38 @@ fn line_height_of(v: &[u8], size: i32) -> Option<(i32, i32)> {
 
 /// Whether a family name (unquoted) is a CSS generic family.
 fn generic(name: &[u8]) -> bool {
+    // Any case, as CSS keywords.
+    let mut b = [0; 40];
+    let name = super::supports::low(name, &mut b);
     words(b"serif sans-serif monospace cursive fantasy system-ui math emoji fangsong ui-serif ui-sans-serif ui-monospace ui-rounded", name) || name.starts_with(b"-moz-")
         || name.starts_with(b"-webkit-")
+}
+
+/// Whether the reference browser draws family `name` (no `@font-face` or
+/// user agent face of the build gives it) from a face it finds installed,
+/// rather than passing over it, under the oracle's fontconfig (D18): a
+/// generic family it resolves (not the `ui-*` ones, `emoji` or
+/// `fangsong`, which it has no font for, nor its other `-moz-`/`-webkit-`
+/// names), `sans` and `mono`, the quoted `sans-serif` and `monospace`,
+/// and DejaVu's families and their fontconfig aliases.
+fn unresolved(name: &[u8], quoted: bool) -> bool {
+    let mut b = [0; 40];
+    let low = super::supports::low(name, &mut b);
+    if !quoted && generic(name) {
+        return words(b"serif sans-serif monospace system-ui cursive fantasy math -moz-fixed -moz-bullet-font", low);
+    }
+    let strip = |p: &[u8]| {
+        (name.len() >= p.len() && same_name(fixed::at(name, ..p.len()), p))
+            .then(|| fixed::at(name, p.len()..))
+    };
+    let rest = strip(b"dejavu lgc ")
+        .or_else(|| strip(b"dejavu "))
+        .or_else(|| strip(b"bitstream vera "))
+        .unwrap_or(name);
+    same_name(rest, b"sans")
+        || same_name(rest, b"sans mono")
+        || (!quoted && same_name(name, b"mono"))
+        || (quoted && words(b"sans-serif monospace", low))
 }
 
 /// The families of a `font-family` list: each as (name span, quoted).
@@ -479,6 +589,22 @@ fn families(c: &C, v: Span, out: &mut [(Span, bool); MAX_FAMILIES]) -> Option<us
             let mut e = end;
             while e > i && is_space(*fixed::at(bytes, e - 1)) {
                 e -= 1;
+            }
+            // Each word an identifier, or the list is invalid (as
+            // `16px / 32px serif` read from the size on).
+            let mut w = i;
+            for k in i..e {
+                let c = *fixed::at(bytes, k);
+                if is_space(c) {
+                    w = k + 1;
+                    continue;
+                }
+                let lead = k == w || k == w + 1 && *fixed::at(bytes, w) == b'-';
+                if lead && c.is_ascii_digit()
+                    || !(c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'\\') || c >= 0x80)
+                {
+                    return None;
+                }
             }
             (i, e, false, end)
         };
@@ -539,16 +665,87 @@ fn weight_rank(want: u16, lo: u16, hi: u16) -> u32 {
     2_000 + (w - hi)
 }
 
-/// The style a face offers for a desired style, as a rank. The reference engine
-/// (`StyleDistance`) takes a normal face as `oblique 0deg`, nearer an
-/// oblique than an italic one is.
-fn style_rank(want: u8, have: u8) -> u32 {
-    let order: [u8; 3] = match want {
-        FS_ITALIC => [FS_ITALIC, FS_OBLIQUE, FS_NORMAL],
-        FS_OBLIQUE => [FS_OBLIQUE, FS_NORMAL, FS_ITALIC],
-        _ => [FS_NORMAL, FS_OBLIQUE, FS_ITALIC],
+/// How far a face's style (italic, or oblique `lo` to `hi`) is from the
+/// wanted one, in thousandths of a degree, as the reference engine's
+/// `StyleDistance` (normal is `oblique 0deg`; past 14deg nearer is
+/// steeper, below it shallower; `oblique-only` synthesis keeps italic from
+/// taking an oblique face).
+fn style_rank(f: &Computed, italic: bool, lo: i32, hi: i32) -> u32 {
+    const REVERSE: i32 = 100_000;
+    const NEGATE: i32 = 200_000;
+    const BAD: i32 = 400_000;
+    let t = f.angle;
+    let d = if f.style == FS_ITALIC {
+        if italic {
+            0
+        } else {
+            let (t, bias) = if f.oblique_only {
+                (0, BAD)
+            } else {
+                (OBLIQUE_DEFAULT, 0)
+            };
+            bias + if lo >= t {
+                lo - t + 1000
+            } else if hi >= t {
+                1000
+            } else if hi > 0 {
+                REVERSE + t - hi
+            } else {
+                REVERSE + NEGATE + t - hi
+            }
+        }
+    } else if italic {
+        BAD + NEGATE + REVERSE
+    } else if t == lo || t == hi {
+        0
+    } else if t == 0 {
+        if lo >= 0 {
+            lo
+        } else if hi >= 0 {
+            0
+        } else {
+            NEGATE - hi
+        }
+    } else if t >= OBLIQUE_DEFAULT {
+        if lo >= t {
+            lo - t
+        } else if hi >= t {
+            0
+        } else if hi > 0 {
+            REVERSE + t - hi
+        } else {
+            REVERSE + NEGATE + t - hi
+        }
+    } else if t <= -OBLIQUE_DEFAULT {
+        if hi <= t {
+            t - hi
+        } else if lo <= t {
+            0
+        } else if lo < 0 {
+            REVERSE + lo - t
+        } else {
+            REVERSE + NEGATE + lo - t
+        }
+    } else if t > 0 {
+        if lo > t {
+            REVERSE + lo - t
+        } else if hi >= t {
+            0
+        } else if hi > 0 {
+            t - hi
+        } else {
+            REVERSE + NEGATE + t - hi
+        }
+    } else if hi < t {
+        REVERSE + t - hi
+    } else if lo <= t {
+        0
+    } else if lo < 0 {
+        lo - t
+    } else {
+        REVERSE + NEGATE + lo - t
     };
-    order.iter().position(|&s| s == have).unwrap_or(3) as u32
+    d as u32
 }
 
 impl C {
@@ -604,72 +801,77 @@ impl C {
             i = j + 1;
             let v = self.bytes(val);
             match as_word(self.bytes(name)) {
+                // What the reference browser does not parse it drops: a rule left
+                // without a family or a `src` defines no face (CSS Fonts 4
+                // §4.1).
                 "font-family" => {
                     let mut fams = [(Span::default(), false); MAX_FAMILIES];
-                    match families(self, val, &mut fams) {
-                        Some(1) if fams[0].1 || !generic(self.bytes(fams[0].0)) => {
+                    if let Some(1) = families(self, val, &mut fams) {
+                        let n = self.bytes(fams[0].0);
+                        // `emoji`, `fangsong` and `ui-*` are names to the
+                        // reference browser (`family_faces`).
+                        if fams[0].1 || !generic(n) || !unresolved(n, false) && !n.starts_with(b"-")
+                        {
                             r.family = fams[0].0;
                             have_family = true;
                         }
-                        _ => self.error(
-                            dpos,
-                            msg!(b"`@font-face` names one family, not a generic one"),
-                        ),
                     }
                 }
                 "src" => {
-                    // The first `url(...)`: the file the graph bakes.
-                    match url_of(v) {
-                        Some((a, b)) => {
-                            let url = Span {
-                                s: val.s + a as u32,
-                                n: (b - a) as u32,
-                            };
-                            have_src = self.resolve(url, pos, &mut r);
+                    // Its entries, each tried in turn (`next_src`); one
+                    // that does not parse is dropped, and a `src` of none.
+                    let mut k = 0;
+                    while k < v.len() {
+                        let (next, e, _, _) = src_entry(v, k);
+                        if e != SRC_BAD {
+                            r.src = val;
+                            have_src = true;
                         }
-                        None => self.error(
-                            dpos,
-                            msg!(b"`src` names a font file with `url(...)` (`local()` names a font the user agent may have)"),
-                        ),
+                        k = next;
                     }
                 }
                 "font-weight" => {
                     let mut parts = v.split(|&c| is_space(c)).filter(|p| !p.is_empty());
                     let a = parts.next().and_then(|p| font_weight(p, 400));
-                    let b = match parts.next() {
-                        Some(p) => font_weight(p, 400),
-                        None => a,
-                    };
-                    match (a, b) {
-                        (Some(a), Some(b))
-                            if a <= b && !matches!(as_word(v), "bolder" | "lighter") =>
-                        {
-                            r.wmin = a;
-                            r.wmax = b;
+                    let b = parts.next().map_or(a, |p| font_weight(p, 400));
+                    match (a, b, parts.next()) {
+                        (Some(a), Some(b), None) if !words(b"bolder lighter", v) => {
+                            (r.wmin, r.wmax) = (a.min(b), a.max(b))
                         }
-                        _ => self.error(
-                            dpos,
-                            msg!(b"`font-weight` in `@font-face` is a weight or a range"),
-                        ),
+                        // A fraction of a weight or a function, which
+                        // the reference browser parses.
+                        _ if find(v, b"(").is_some()
+                            || v.split(|&c| is_space(c)).any(|p| {
+                                milli(p).is_some_and(|m| (1000..=1_000_000).contains(&m))
+                            }) =>
+                        {
+                            self.error(
+                                dpos,
+                                msg!(b"`font-weight` in `@font-face` is a weight or a range"),
+                            )
+                        }
+                        _ => {}
                     }
                 }
                 "font-style" => match font_style(v) {
-                    Some(s) => r.style = s,
-                    None => self.error(
+                    Ok((s, a, b)) => (r.style, r.amin, r.amax) = (s, a, b),
+                    Err(false) => self.error(
                         dpos,
                         msg!(b"`font-style` in `@font-face` is normal, italic or oblique"),
                     ),
+                    Err(true) => {}
                 },
                 "font-stretch" => {
                     let mut parts = v.split(|&c| is_space(c)).filter(|p| !p.is_empty());
                     let a = parts.next().and_then(stretch_of);
                     let b = parts.next().map_or(a, stretch_of);
                     match (a, b, parts.next()) {
-                        (Some(a), Some(b), None) if a <= b => (r.smin, r.smax) = (a, b),
-                        _ => self.error(
+                        (Some(a), Some(b), None) => (r.smin, r.smax) = (a.min(b), a.max(b)),
+                        _ if find(v, b"(").is_some() => self.error(
                             dpos,
                             msg!(b"`font-stretch` in `@font-face` is a width or a range"),
                         ),
+                        _ => {}
                     }
                 }
                 "unicode-range" => match ranges_of(v, &mut r.ranges) {
@@ -680,29 +882,102 @@ impl C {
                     ),
                 },
                 // Loading behaviour, not rendering: the packs are there.
-                // `size-adjust: 100%` scales nothing.
+                // Initial values change nothing, nor do negative ones the
+                // reference browser drops.
                 "font-display" => {}
-                "size-adjust" if v == b"100%" => {}
-                "" => {}
-                _ => self.error_span(
+                "size-adjust" if v == b"100%" || v.starts_with(b"-") => {}
+                "ascent-override" | "descent-override" | "line-gap-override"
+                    if v == b"normal" || v.starts_with(b"-") => {}
+                "font-feature-settings" | "font-variation-settings" | "font-language-override"
+                    if v == b"normal" => {}
+                "size-adjust"
+                | "ascent-override"
+                | "descent-override"
+                | "line-gap-override"
+                | "font-feature-settings"
+                | "font-variation-settings"
+                | "font-language-override" => self.error_span(
                     dpos,
                     msg!(b"this `@font-face` descriptor is not admitted: "),
                     name,
                     b"",
                 ),
+                // Descriptors the reference browser does not know.
+                _ => {}
             }
         }
-        if !have_family || !have_src {
-            if !have_family {
-                self.error(pos, msg!(b"`@font-face` needs `font-family`"));
-            }
-            if !have_src {
-                self.error(pos, msg!(b"`@font-face` needs a `src` with a `url(...)`"));
-            }
-            return;
+        if have_family && have_src {
+            r.next = 0;
+            self.next_src(&mut r);
+            (*fixed::at_mut(&mut self.f.rules[..], self.f.nrules)) = r;
+            self.f.nrules += 1;
         }
-        (*fixed::at_mut(&mut self.f.rules[..], self.f.nrules)) = r;
-        self.f.nrules += 1;
+    }
+
+    /// Rule `r`'s next `src` entry to load, from `r.next`: its file
+    /// resolved into `r.path`, true. A `local()` face is one the user agent
+    /// has, which for Prism are the faces its settings give (`ua_generic`):
+    /// a name that may be one of them is refused, any other is not there,
+    /// as an entry in a technology the reference browser does not load. With
+    /// none left the face is `FAILED`.
+    fn next_src(&mut self, r: &mut FaceRule) -> bool {
+        let mut k = r.next as usize;
+        while k < r.src.n as usize {
+            let (next, e, a, b) = src_entry(self.bytes(r.src), k);
+            r.next = next as u32;
+            k = next;
+            let at = Span {
+                s: r.src.s + a as u32,
+                n: (b - a) as u32,
+            };
+            if e == SRC_LOCAL && self.installed(self.bytes(at)) {
+                self.error_span(
+                    r.pos,
+                    msg!(b"`local()` names a face the user agent may have: "),
+                    at,
+                    b"",
+                );
+                return false;
+            }
+            if e == SRC_URL {
+                return self.resolve(at, r.pos, r);
+            }
+        }
+        r.pack = FAILED;
+        r.path_len = 0;
+        false
+    }
+
+    /// Whether a `local()` name may be one of the user agent's faces: it
+    /// begins, spaces and case aside, with a family a face its settings
+    /// give is, or with one the oracle has installed (DejaVu, Bitstream
+    /// Vera).
+    fn installed(&self, name: &[u8]) -> bool {
+        let squash = |s: &[u8], out: &mut [u8; 64]| {
+            let mut n = 0;
+            for &c in s.iter().filter(|c| !is_space(**c)) {
+                if n < 64 {
+                    out[n] = c.to_ascii_lowercase();
+                    n += 1;
+                }
+            }
+            n
+        };
+        let mut a = [0u8; 64];
+        let na = squash(name, &mut a);
+        let a = fixed::at(&a, ..na);
+        // The oracle's installed faces (`unresolved`), given by the build
+        // or not.
+        a.starts_with(b"dejavu")
+            || a.starts_with(b"bitstreamvera")
+            || fixed::at(&self.f.ua, ..self.f.nua).iter().any(|&(_, p)| {
+                let mut b = [0u8; 64];
+                let nb = self
+                    .f
+                    .pack(p as usize)
+                    .map_or(0, |pk| squash(pk.name().0, &mut b));
+                nb > 0 && a.starts_with(fixed::at(&b, ..nb))
+            })
     }
 
     fn trim_span(&self, s: Span) -> Span {
@@ -821,28 +1096,33 @@ impl C {
         self.dw(b"`\n");
     }
 
-    /// Rule `k`'s file hashes to `digest` (None: it could not be read).
-    pub fn face_digest(&mut self, k: usize, digest: Option<[u8; 32]>) {
+    /// Rule `k`'s file hashes to `digest` (None: it could not be read, as
+    /// a file the reference browser does not find: its next `src` entry is
+    /// tried). True when the rule has another file to read.
+    pub fn face_digest(&mut self, k: usize, digest: Option<[u8; 32]>) -> bool {
         let pos = self.f.rules[k].pos;
         let Some(d) = digest else {
-            self.error(pos, msg!(b"cannot read the font file `src` names"));
-            return;
+            let mut r = self.f.rules[k];
+            let again = self.next_src(&mut r);
+            self.f.rules[k] = r;
+            return again;
         };
         for p in 0..self.f.npacks {
             if self.f.pack(p).and_then(|pk| pk.source_digest()) == Some(fixed::at(&d, ..)) {
                 self.f.rules[k].pack = p as u8;
-                return;
+                return false;
             }
         }
         // A profile that draws no text loads no packs; its text is refused
         // where it stands.
         if !self.profile.has(profile::CAP_TEXT) {
-            return;
+            return false;
         }
         self.error(
             pos,
             msg!(b"no glyph pack the compiler was given is baked from this `src`: bake it (`build: \"@font_baker\"`) and pass it in the document asset's `params: { fonts: ... }`"),
         );
+        false
     }
 
     /// Room for the next pack's bytes.
@@ -966,7 +1246,7 @@ impl C {
                     return false;
                 }
                 Some(_) => {
-                    self.fail(msg!(b"`ua_generic` gives more than 16 faces"));
+                    self.fail(msg!(b"`ua_generic` gives more than 32 faces"));
                     return false;
                 }
                 None => {
@@ -981,19 +1261,58 @@ impl C {
     /// The face the user agent's settings give generic `g` for `style`
     /// and `weight`, by CSS font matching among its faces: its heaviest
     /// weight, its style and its pack.
-    fn ua_face(&self, g: u8, style: u8, weight: u16) -> Option<(u16, u8, u8)> {
-        let mut best: Option<(u32, (u16, u8, u8))> = None;
-        for &(k, p) in fixed::at(&self.f.ua, ..self.f.nua) {
-            if k != g {
-                continue;
+    fn ua_face(&self, g: u8, f: &Computed) -> Option<(u16, u8, u8)> {
+        self.ua_best(f, |k, _| k == g)
+    }
+
+    /// The face font `f` matches among the user agent's faces `keep`
+    /// passes (its generic, its pack), as `ua_face`.
+    fn ua_best(&self, f: &Computed, keep: impl Fn(u8, &gp::Pack) -> bool) -> Option<(u16, u8, u8)> {
+        // The faces kept: each its weight, style and pack.
+        let face = |k: u8, p: u8| {
+            let pk = self.f.pack(p as usize)?;
+            if !keep(k, &pk) {
+                return None;
             }
-            let (_, _, w, st) = self.f.pack(p as usize)?.name();
+            let (_, sub, w, st) = pk.name();
+            // fontconfig takes a face whose style is named Oblique as oblique
+            // (DejaVu Sans Oblique, italic by its OS/2 bits).
             let st = match st {
-                gp::STYLE_ITALIC => FS_ITALIC,
-                gp::STYLE_OBLIQUE => FS_OBLIQUE,
+                gp::STYLE_ITALIC if find(sub, b"Oblique").is_none() => FS_ITALIC,
+                gp::STYLE_ITALIC | gp::STYLE_OBLIQUE => FS_OBLIQUE,
                 _ => FS_NORMAL,
             };
-            let rank = style_rank(style, st) * 100_000 + weight_rank(weight, w, w);
+            Some((w, st, p))
+        };
+        // A family of at most four faces in distinct slots (slanted or
+        // not, bold or not) is matched by slot, as the reference engine
+        // matches a simple platform family (`FindAllFontsForStyle`): any
+        // slant asked takes the slanted face.
+        let slot = |w: u16, st: u8| (st != FS_NORMAL) as usize * 2 + (w >= 600) as usize;
+        let (mut seen, mut n) = (0u8, 0);
+        for &(k, p) in fixed::at(&self.f.ua, ..self.f.nua) {
+            if let Some((w, st, _)) = face(k, p) {
+                n += 1 + (seen >> slot(w, st) & 1) as usize * 4;
+                seen |= 1 << slot(w, st);
+            }
+        }
+        const ORDER: [[u8; 4]; 4] = [[0, 1, 2, 3], [1, 0, 3, 2], [2, 3, 0, 1], [3, 2, 1, 0]];
+        let want = slot(f.weight, f.style);
+        let mut best: Option<(u64, (u16, u8, u8))> = None;
+        for &(k, p) in fixed::at(&self.f.ua, ..self.f.nua) {
+            let Some((w, st, p)) = face(k, p) else {
+                continue;
+            };
+            let a = if st == FS_OBLIQUE { OBLIQUE_DEFAULT } else { 0 };
+            let rank = if n <= 4 {
+                fixed::at(&ORDER[..], want)
+                    .iter()
+                    .position(|&x| x as usize == slot(w, st))
+                    .unwrap_or(4) as u64
+            } else {
+                ((style_rank(f, st == FS_ITALIC, a, a) as u64) << 20)
+                    + weight_rank(f.weight, w, w) as u64
+            };
             if best.is_none_or(|b| rank < b.0) {
                 best = Some((rank, (w, st, p)));
             }
@@ -1162,9 +1481,9 @@ impl C {
                     f.family = parent.family;
                     f.family_initial = parent.family_initial;
                 }
-                "font-size" => f.size = parent.size,
+                "font-size" => (f.size, f.kw) = (parent.size, parent.kw),
                 "font-weight" => f.weight = parent.weight,
-                "font-style" => f.style = parent.style,
+                "font-style" => (f.style, f.angle) = (parent.style, parent.angle),
                 "font-stretch" => f.stretch = parent.stretch,
                 "line-height" => {
                     f.lh_fx = parent.lh_fx;
@@ -1198,6 +1517,7 @@ impl C {
             }
             "font-size" => {
                 let v = if v_initial { b"medium" as &[u8] } else { v };
+                f.kw = size_kw(v, parent.kw);
                 match font_size(v, parent.size, root) {
                     Some(s) => f.size = s,
                     None => self.error(
@@ -1218,9 +1538,13 @@ impl C {
             }
             "font-style" => {
                 let v = if v_initial { b"normal" as &[u8] } else { v };
+                // One angle (a range is the descriptor's).
                 match font_style(v) {
-                    Some(s) => f.style = s,
-                    None => self.error(pos, msg!(b"`font-style` is normal, italic or oblique")),
+                    Ok((s, a, b)) if a == b => (f.style, f.angle) = (s, a),
+                    Err(false) => {
+                        self.error(pos, msg!(b"`font-style` is normal, italic or oblique"))
+                    }
+                    _ => {}
                 }
             }
             "line-height" => {
@@ -1300,11 +1624,14 @@ impl C {
                 "none" => f.synth_weight = false,
                 _ => self.error(pos, msg!(b"`font-synthesis-weight` is auto or none")),
             },
-            "font-synthesis-style" => match as_word(v) {
-                "auto" | "initial" => f.synth_style = true,
-                "none" => f.synth_style = false,
-                _ => self.error(pos, msg!(b"`font-synthesis-style` is auto or none")),
-            },
+            "font-synthesis-style" => {
+                let w = as_word(v);
+                f.synth_style = !matches!(w, "none");
+                f.oblique_only = matches!(w, "oblique-only");
+                if !matches!(w, "auto" | "initial" | "none" | "oblique-only") {
+                    self.error(pos, msg!(b"`font-synthesis-style` is auto or none"));
+                }
+            }
             "font" => self.font_shorthand(e, decl, parent, root, f),
             // What Prism does not do yet: refused unless it has no effect.
             "letter-spacing" | "word-spacing" => {
@@ -1378,6 +1705,7 @@ impl C {
         let mut weight = 400u16;
         let mut stretch = STRETCH_NORMAL;
         let mut size: Option<i32> = None;
+        let mut kw = parent.kw;
         let mut lh = (0, 0);
         let mut i = 0;
         let mut family_at = None;
@@ -1404,6 +1732,26 @@ impl C {
                         || matches!(as_word(sz), "larger" | "smaller")
                 }) {
                     size = Some(px);
+                    kw = size_kw(sz, parent.kw);
+                    // `16px / 32px`, `16px/ 32px`: the line height after a
+                    // spaced `/`.
+                    let mut l = l.filter(|l| !l.is_empty());
+                    let mut j = i;
+                    while j < v.len() && is_space(v[j]) {
+                        j += 1;
+                    }
+                    if l.is_none() && (tok.ends_with(b"/") || v.get(j).is_some_and(|&c| c == b'/'))
+                    {
+                        j += (!tok.ends_with(b"/")) as usize;
+                        while j < v.len() && is_space(v[j]) {
+                            j += 1;
+                        }
+                        i = j;
+                        while i < v.len() && !is_space(v[i]) {
+                            i += 1;
+                        }
+                        l = Some(fixed::at(v, j..i));
+                    }
                     if let Some(l) = l {
                         match line_height_of(l, px) {
                             Some(x) => lh = x,
@@ -1421,7 +1769,8 @@ impl C {
                 }
                 match as_word(tok) {
                     "normal" => {}
-                    "italic" | "oblique" => style = font_style(tok).unwrap_or(FS_NORMAL),
+                    "italic" => style = FS_ITALIC,
+                    "oblique" => style = FS_OBLIQUE,
                     "bold" | "bolder" | "lighter" => {
                         weight = font_weight(tok, parent.weight).unwrap_or(400)
                     }
@@ -1462,11 +1811,18 @@ impl C {
             size,
             weight,
             style,
+            angle: if style == FS_OBLIQUE {
+                OBLIQUE_DEFAULT
+            } else {
+                0
+            },
             stretch,
             flags: 0,
             settings: Span::default(),
             synth_weight: f.synth_weight,
             synth_style: f.synth_style,
+            oblique_only: f.oblique_only,
+            kw,
             lh_fx: lh.0,
             lh_num: lh.1,
         };
@@ -1500,7 +1856,7 @@ impl C {
         // The initial family is the user agent's default font: a face its
         // settings give (`default`), or refused.
         let initial = if f.family_initial {
-            match self.ua_face(UA_DEFAULT, f.style, f.weight) {
+            match self.ua_face(UA_DEFAULT, &f) {
                 Some(face) => Some(face),
                 None => {
                     if wants_text {
@@ -1521,8 +1877,20 @@ impl C {
         } else {
             families(self, f.family, &mut fams).unwrap_or(0)
         };
+        // A lone `monospace` at a keyword size: the reference browser
+        // takes its language group's default monospace size, the user
+        // agent's 16 px only for the languages measured (T4.1.137).
+        if wants_text && f.kw && nf == 1 && !fams[0].1 && self.mono_apart(e, self.bytes(fams[0].0))
+        {
+            self.error(el.pos, msg!(b"monospace at a keyword size in a `lang` a browser gives another monospace size"));
+            return 0;
+        }
         let mut nfaces = 0;
         let mut rules = [NO_FACE; FONT_FACES];
+        // A family the reference browser would draw from an installed face
+        // the build does not give: the faces after it are not known (D18).
+        let mut barrier = (nf == 0).then_some(f.family);
+        let mut full = false;
         'families: for &(name, quoted) in fixed::at(&fams, ..nf) {
             let nb = self.bytes(name);
             // The faces for this family: each its heaviest weight, its
@@ -1535,58 +1903,41 @@ impl C {
                 }
                 None => self.family_faces(&f, nb, quoted, &mut got),
             };
+            // One the reference browser does not find is passed over.
             if n == 0 {
-                break;
-            }
-            for &(wmax, style, pack, rule) in fixed::at(&got, ..n) {
-                // Synthetic oblique is a skew, which a glyph strike drawn
-                // through VideoDraw cannot be given yet (no transform on
-                // a glyph run: Fluxor ask F-6).
-                if f.style != FS_NORMAL && style == FS_NORMAL && f.synth_style && wants_text {
-                    self.error(
-                        el.pos,
-                        msg!(b"a browser would slant this face (no `@font-face` of the family is italic or oblique), which Prism cannot draw yet (no skew for glyphs, F-6): supply one or set `font-synthesis: none`"),
-                    );
+                if unresolved(nb, quoted) {
+                    barrier = Some(name);
+                    break;
                 }
-                if pack == NO_FACE || nfaces == FONT_FACES {
+                continue;
+            }
+            for &face in fixed::at(&got, ..n) {
+                if !self.push_face(
+                    el.pos,
+                    wants_text,
+                    &f,
+                    &mut font,
+                    &mut rules,
+                    &mut nfaces,
+                    face,
+                ) {
+                    full = true;
                     break 'families;
                 }
-                let taken = (*fixed::at(&font.faces[..], ..nfaces))
-                    .iter()
-                    .position(|&f| f == pack);
-                if let Some(t) = taken {
-                    // One file twice: the session draws from it once.
-                    if wants_text && (self.ranged(rule) || self.ranged(*fixed::at(&rules[..], t))) {
-                        self.error(
-                            el.pos,
-                            msg!(b"two faces of its font are one font file, one with `unicode-range`"),
-                        );
-                    }
-                    continue;
+            }
+        }
+        // None found: the reference browser's default font (its
+        // `font.default` generic), as the initial family.
+        if nfaces == 0 && barrier.is_none() && !full {
+            match self.ua_face(UA_DEFAULT, &f) {
+                Some((w, s, p)) => {
+                    self.push_face(el.pos, wants_text, &f, &mut font, &mut rules, &mut nfaces, (w, s, p, NO_FACE));
                 }
-                // Synthetic bold (CSS Fonts 4 §5.5): a face that is not
-                // bold (lighter than 600) asked for 600 or more, as
-                // The reference browser decides it (`NeedsSyntheticBold`).
-                if f.weight >= 600 && wmax < 600 && f.synth_weight {
-                    // Drawn from the face's emboldened pack where the
-                    // build gives one after it (`Fonts::emboldened`),
-                    // as the reference browser draws it. Else the reference engine's emboldening of
-                    // an italic or oblique face (style before weight)
-                    // is refused: Prism's strike a pixel right is
-                    // darker, and along a slant it shows.
-                    if self.f.emboldened(pack as usize) {
-                        font.bold |= BOLD_PACKS;
-                    } else if style != FS_NORMAL && wants_text {
-                        self.error(
-                            el.pos,
-                            msg!(b"a browser would embolden this italic or oblique face (the family has no `@font-face` bold in its style), which Prism does not draw as the browser yet (FreeType grows each outline by a 48th of the size; Prism strikes the text again 1 px right): supply a bold italic face, bake its emboldened glyph pack (`embolden: 48`, after its own in `fonts`) or set `font-synthesis-weight: none`"),
-                        );
-                    }
-                    font.bold |= 1 << nfaces;
-                }
-                (*fixed::at_mut(&mut font.faces[..], nfaces)) = pack;
-                rules[nfaces] = rule;
-                nfaces += 1;
+                None if wants_text => self.error(
+                    el.pos,
+                    msg!(b"its text is in the user agent's default font: name an `@font-face` family in `font-family`"),
+                ),
+                None => {}
             }
         }
         // The reference browser takes a line's metrics from its first available font,
@@ -1600,12 +1951,21 @@ impl C {
         }
         if nfaces == 0 {
             if wants_text && self.profile.has(profile::CAP_TEXT) {
-                self.error(
-                    el.pos,
-                    msg!(b"its `font-family` begins with no family an `@font-face` supplies (a generic or installed font is the user agent's choice)"),
-                );
+                match barrier {
+                    Some(b) => self.error_span(el.pos, UNRESOLVED, b, b""),
+                    // Its first face is an `@font-face` the build has no
+                    // glyph pack for (refused where the rule stands).
+                    None if full => self.error(
+                        el.pos,
+                        msg!(b"its first face is an `@font-face` the build has no glyph pack for"),
+                    ),
+                    None => {}
+                }
             }
             return 0;
+        }
+        if el.has_text && (el.kind == K_TEXT || el.kind == K_RUN) && !full {
+            self.fallback(e, &f, &mut font, &mut rules, &mut nfaces, barrier);
         }
         // Strikes at every scale the build serves.
         if wants_text {
@@ -1669,6 +2029,211 @@ impl C {
         (self.f.ntable - 1) as u8
     }
 
+    /// Add `face` (its heaviest weight, style, pack and rule) to `font`
+    /// after its `nfaces` faces, as the session draws it: synthetic bold
+    /// where a browser emboldens it, refused where it would slant it.
+    /// False where it cannot be added (no pack, or no room).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the font being built, passed whole by its parts"
+    )]
+    fn push_face(
+        &mut self,
+        pos: u32,
+        wants_text: bool,
+        f: &Computed,
+        font: &mut Font,
+        rules: &mut [u8; FONT_FACES],
+        nfaces: &mut usize,
+        (wmax, style, pack, rule): (u16, u8, u8, u8),
+    ) -> bool {
+        // Synthetic oblique is a skew, which a glyph strike drawn
+        // through VideoDraw cannot be given yet (no transform on
+        // a glyph run: Fluxor ask F-6).
+        if f.style != FS_NORMAL
+            && style == FS_NORMAL
+            && f.synth_style
+            && !(f.style == FS_ITALIC && f.oblique_only)
+            && wants_text
+        {
+            self.error(
+                pos,
+                msg!(b"a browser would slant this face (no `@font-face` of the family is italic or oblique), which Prism cannot draw yet (no skew for glyphs, F-6): supply one or set `font-synthesis: none`"),
+            );
+        }
+        if pack == NO_FACE || *nfaces == FONT_FACES {
+            return false;
+        }
+        let taken = (*fixed::at(&font.faces[..], ..*nfaces))
+            .iter()
+            .position(|&f| f == pack);
+        if let Some(t) = taken {
+            // One file twice: the session draws from it once.
+            if wants_text && (self.ranged(rule) || self.ranged(*fixed::at(&rules[..], t))) {
+                self.error(
+                    pos,
+                    msg!(b"two faces of its font are one font file, one with `unicode-range`"),
+                );
+            }
+            return true;
+        }
+        // Synthetic bold (CSS Fonts 4 §5.5): a face that is not
+        // bold (lighter than 600) asked for 600 or more, as
+        // The reference browser decides it (`NeedsSyntheticBold`).
+        if f.weight >= 600 && wmax < 600 && f.synth_weight {
+            // Drawn from the face's emboldened pack where the
+            // build gives one after it (`Fonts::emboldened`),
+            // as the reference browser draws it. Else the reference engine's emboldening of
+            // an italic or oblique face (style before weight)
+            // is refused: Prism's strike a pixel right is
+            // darker, and along a slant it shows.
+            if self.f.emboldened(pack as usize) {
+                font.bold |= BOLD_PACKS;
+            } else if style != FS_NORMAL && wants_text {
+                self.error(
+                    pos,
+                    msg!(b"a browser would embolden this italic or oblique face (the family has no `@font-face` bold in its style), which Prism does not draw as the browser yet (FreeType grows each outline by a 48th of the size; Prism strikes the text again 1 px right): supply a bold italic face, bake its emboldened glyph pack (`embolden: 48`, after its own in `fonts`) or set `font-synthesis-weight: none`"),
+                );
+            }
+            font.bold |= 1 << *nfaces;
+        }
+        (*fixed::at_mut(&mut font.faces[..], *nfaces)) = pack;
+        (*fixed::at_mut(&mut rules[..], *nfaces)) = rule;
+        *nfaces += 1;
+        true
+    }
+
+    /// The faces text element `e`'s characters fall back to where its
+    /// families lack them, added to `font` as the reference browser picks
+    /// them (measured, D18): its default font's face for the style, else
+    /// the user agent face nearest the style that has the character (its
+    /// system fallback). Not for a space or a private-use character, which
+    /// it does not fall back for (a space it synthesises, a private-use
+    /// character it draws as a missing glyph). The fallback faces come
+    /// after the families', the default's first, and each cluster must be
+    /// drawn from the face the browser picks (`face_for`, as the session
+    /// draws it); else refused, located. After a family Prism cannot
+    /// resolve (`barrier`) nothing is known.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "fallback takes the font being built and the barrier family"
+    )]
+    fn fallback(
+        &mut self,
+        e: u16,
+        f: &Computed,
+        font: &mut Font,
+        rules: &mut [u8; FONT_FACES],
+        nfaces: &mut usize,
+        barrier: Option<Span>,
+    ) {
+        let el = self.els[e as usize];
+        let listed = *nfaces;
+        let default = self.ua_face(UA_DEFAULT, f);
+        // The faces to add: the default's (slot 0) and the system
+        // fallback's, in the order they are first needed.
+        let mut add = [(0u16, 0u8, NO_FACE); FONT_FACES + 1];
+        let mut nadd = 1;
+        // Pass 0 finds the faces, pass 1 checks the order picks them.
+        for pass in 0..2 {
+            let mut i = 0;
+            let mut cl = [0u32; CLUSTER];
+            let mut n = 0;
+            let s = el.text;
+            loop {
+                let next = (i < s.n as usize).then(|| utf8(fixed::at(self.bytes(s), i..)));
+                let ends = match next {
+                    None => true,
+                    Some((cp, _)) => {
+                        n == CLUSTER || {
+                            (*fixed::at_mut(&mut cl[..], n)) = cp;
+                            n > 0 && super::pseudo::cluster_break(&cl, n + 1, n)
+                        }
+                    }
+                };
+                if ends && n > 0 {
+                    let c0 = cl[0];
+                    let pres = segment::requested(n, |k| *fixed::at(&cl, k));
+                    let first = |k: usize| {
+                        super::super::shape::face_for(
+                            (*fixed::at(&font.faces[..], ..k)).iter().copied(),
+                            |x| self.f.pack(x as usize),
+                            c0,
+                            pres,
+                        )
+                        .map(|x| x.0)
+                    };
+                    // Spaces, controls and private use: no fallback.
+                    let kept = c0 < 0x21
+                        || matches!(c0, 0x7F..=0xA0 | 0xAD | 0x1680 | 0x2000..=0x200F | 0x2028..=0x202F | 0x205F..=0x206F | 0x3000 | 0xE000..=0xF8FF | 0xF0000..);
+                    // A non-breaking hyphen the first face draws as its
+                    // hyphen (the session's shaper, as the reference
+                    // browser): no later face may have it.
+                    let hyphen = c0 == 0x2011
+                        && self.profile.max_faces > 1
+                        && first(listed).is_none()
+                        && self
+                            .f
+                            .pack(font.faces[0] as usize)
+                            .is_some_and(|k| k.has(0x2010));
+                    if hyphen && pass == 1 && first(*nfaces).is_some() {
+                        self.error(el.pos, FACE_ORDER);
+                        return;
+                    }
+                    if !kept && !hyphen && first(listed).is_none() {
+                        if let Some(b) = barrier {
+                            self.error_span(el.pos, UNRESOLVED, b, b"");
+                            return;
+                        }
+                        let has = |p: u8| self.f.pack(p as usize).is_some_and(|k| k.has(c0));
+                        let pick = match default {
+                            Some(d) if has(d.2) => Some(d),
+                            _ => self.ua_best(f, |k, p| k != UA_BULLET && p.has(c0)),
+                        };
+                        if let Some(face) = pick {
+                            if pass == 1 {
+                                if first(*nfaces) != Some(face.2) {
+                                    self.error(el.pos, FACE_ORDER);
+                                    return;
+                                }
+                            } else if default.is_some_and(|d| d.2 == face.2) {
+                                add[0] = face;
+                            } else if nadd <= FONT_FACES
+                                && !(*fixed::at(&add[..], ..nadd)).iter().any(|a| a.2 == face.2)
+                            {
+                                add[nadd] = face;
+                                nadd += 1;
+                            }
+                        }
+                    }
+                    n = 0;
+                }
+                let Some((cp, used)) = next else { break };
+                cl[n] = cp;
+                n += 1;
+                i += used.max(1);
+            }
+            if pass == 0 {
+                for &(w, st, p) in fixed::at(&add, ..nadd) {
+                    if p != NO_FACE
+                        && !self.push_face(
+                            el.pos,
+                            true,
+                            f,
+                            font,
+                            rules,
+                            nfaces,
+                            (w, st, p, NO_FACE),
+                        )
+                    {
+                        // No room: check_text refuses what is left.
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     /// The faces family `name` gives font `f`, into `out`, how many: each
     /// its heaviest weight, its style, its pack and its rule (`NO_FACE`:
     /// the user agent's). A generic family is the user agent's settings'
@@ -1683,19 +2248,34 @@ impl C {
         quoted: bool,
         out: &mut [(u16, u8, u8, u8); FONT_FACES],
     ) -> usize {
-        if !quoted && generic(name) {
+        // The reference browser's own generics; `emoji`, `fangsong` and
+        // `ui-*` it reads as family names, an `@font-face` of that name
+        // first (measured, D18).
+        let named = || {
+            fixed::at(&self.f.rules, ..self.f.nrules)
+                .iter()
+                .any(|r| same_name(self.bytes(r.family), name))
+        };
+        if !quoted && generic(name) && (unresolved(name, false) || !named()) {
+            // The reference browser's `-moz-fixed` is its `monospace`.
+            let name = if same_name(name, b"-moz-fixed") {
+                b"monospace" as &[u8]
+            } else {
+                name
+            };
             let face = (0..=UA_DEFAULT as usize + 1)
                 .filter(|&g| g != UA_DEFAULT as usize)
                 .find(|&g| same_name(GENERICS.get(g), name))
-                .and_then(|g| self.ua_face(g as u8, f.style, f.weight));
+                .and_then(|g| self.ua_face(g as u8, f));
             let Some((w, s, p)) = face else { return 0 };
             out[0] = (w, s, p, NO_FACE);
             return 1;
         }
+        // Stretch, then style, then weight (each below the next's least step).
         let rank = |r: &FaceRule| {
-            (stretch_rank(f.stretch, r.smin, r.smax) << 20)
-                + (style_rank(f.style, r.style) * 100_000 + weight_rank(f.weight, r.wmin, r.wmax))
-                    as u64
+            (stretch_rank(f.stretch, r.smin, r.smax) << 40)
+                + ((style_rank(f, r.style == FS_ITALIC, r.amin, r.amax) as u64) << 20)
+                + weight_rank(f.weight, r.wmin, r.wmax) as u64
         };
         let mut best = u64::MAX;
         for r in fixed::at(&self.f.rules, ..self.f.nrules) {
@@ -1703,11 +2283,32 @@ impl C {
                 best = best.min(rank(r));
             }
         }
+        // No `@font-face` defines it: a face the user agent has (its
+        // settings' faces) of that family, as the reference browser finds
+        // an installed one (D18).
+        if best == u64::MAX {
+            let face = self.ua_best(f, |k, p| k != UA_BULLET && same_name(p.name().0, name));
+            let Some((w, s, p)) = face else { return 0 };
+            out[0] = (w, s, p, NO_FACE);
+            return 1;
+        }
         let mut n = 0;
         for k in (0..self.f.nrules).rev() {
             let r = &self.f.rules[k];
-            if n < FONT_FACES && same_name(self.bytes(r.family), name) && rank(r) == best {
-                out[n] = (r.wmax, r.style, r.pack, k as u8);
+            // A nearest face whose file did not load gives nothing.
+            if n < FONT_FACES
+                && same_name(self.bytes(r.family), name)
+                && rank(r) == best
+                && r.pack != FAILED
+            {
+                // A range from `oblique 0deg` is upright (the reference engine's
+                // `IsUpright`): slanted by synthesis.
+                let st = if r.style == FS_OBLIQUE && r.amin == 0 {
+                    FS_NORMAL
+                } else {
+                    r.style
+                };
+                out[n] = (r.wmax, st, r.pack, k as u8);
                 n += 1;
             }
         }
@@ -1791,7 +2392,7 @@ impl C {
     /// The first face of font `f` whose `unicode-range` has `cp`.
     fn face_in_range(&self, f: &Computed, cp: u32) -> Option<(u16, u8, u8, u8)> {
         if f.family_initial {
-            let (w, s, p) = self.ua_face(UA_DEFAULT, f.style, f.weight)?;
+            let (w, s, p) = self.ua_face(UA_DEFAULT, f)?;
             return Some((w, s, p, NO_FACE));
         }
         let mut fams = [(Span::default(), false); MAX_FAMILIES];
@@ -1799,7 +2400,7 @@ impl C {
         for &(name, quoted) in fixed::at(&fams, ..nf) {
             let mut got = [(0, 0, NO_FACE, NO_FACE); FONT_FACES];
             let n = self.family_faces(f, self.bytes(name), quoted, &mut got);
-            if n == 0 {
+            if n == 0 && unresolved(self.bytes(name), quoted) {
                 return None;
             }
             if let Some(&x) = (*fixed::at(&got[..], ..n))
@@ -1809,7 +2410,9 @@ impl C {
                 return Some(x);
             }
         }
-        None
+        // Then the default font (D18).
+        let (w, s, p) = self.ua_face(UA_DEFAULT, f).filter(|_| nf > 0)?;
+        Some((w, s, p, NO_FACE))
     }
 
     /// Where font `ix` has a face with `unicode-range`: refused where it
@@ -1927,7 +2530,16 @@ impl C {
         }
         if let Some(msg) = bad {
             let pos = self.els[e as usize].pos;
-            self.error(pos, msg);
+            if messages::code(msg) == messages::code(MISSING) {
+                // Which character.
+                let at = Span {
+                    s: t.s + start as u32,
+                    n: (i - start) as u32,
+                };
+                self.error_span(pos, msg, at, b"");
+            } else {
+                self.error(pos, msg);
+            }
         }
         // The complex shapers' scripts need a session built with them.
         let s = self.bytes(t);
@@ -2114,6 +2726,32 @@ impl C {
         Ok([0; FONT_LANGS])
     }
 
+    /// Whether `name` is `monospace` and element `e`'s language (its
+    /// nearest `lang`) is not one the reference browser was measured to
+    /// size monospace at 16 px for (T4.1.137): `lang=""`, unknown tags
+    /// and the Cyrillic, Greek, Hebrew, Arabic, Thai and Indic groups are
+    /// 12 or 13 px.
+    fn mono_apart(&self, e: u16, name: &[u8]) -> bool {
+        if !same_name(name, b"monospace") && !same_name(name, b"-moz-fixed") {
+            return false;
+        }
+        let mut a = e;
+        while a != NO {
+            if let Some(at) = self.attr(a, b"lang") {
+                let v = self.bytes(at.val);
+                let n = v.iter().position(|&c| c == b'-').unwrap_or(v.len());
+                let mut b = [0; 40];
+                let p = super::supports::low(fixed::at(v, ..n), &mut b);
+                return !words(
+                    b"en fr de es it pt nl pl cs tr vi sv fi hu ro ja zh ko und",
+                    p,
+                );
+            }
+            a = self.els[a as usize].dparent;
+        }
+        false
+    }
+
     /// Why one grapheme cluster of static text in `font` cannot be drawn as
     /// a browser would draw it, if it cannot.
     /// `around` is the text about it (`window`), shaped to see whether its
@@ -2139,9 +2777,7 @@ impl C {
         // where that face has neither.
         if c[0] == 0xAD {
             let first = self.f.pack(font.faces[0] as usize)?;
-            return (!first.has(0x2010) && !first.has(0x2D)).then_some(msg!(
-                b"a character none of its fonts has (a browser would draw it from another font)"
-            ));
+            return (!first.has(0x2010) && !first.has(0x2D)).then_some(MISSING);
         }
         let pres = segment::requested(c.len(), |k| *fixed::at(c, k));
         let mut east_asian = None;
@@ -2206,9 +2842,12 @@ impl C {
         let Some((x, styled)) =
             super::super::shape::face_for(order, |x| self.f.pack(x as usize), c[0], pres)
         else {
-            return Some(msg!(
-                b"a character none of its fonts has (a browser would draw it from another font)"
-            ));
+            // A non-breaking hyphen no face has: the first face's hyphen
+            // (`shapers`, as the reference browser draws it), where the
+            // session loads more than one face (`shape::COMPLEX`).
+            let first = self.f.pack(font.faces[0] as usize)?;
+            let hyphen = c[0] == 0x2011 && first.has(0x2010) && self.profile.max_faces > 1;
+            return (!hyphen).then_some(MISSING);
         };
         let pack = self.f.pack(x as usize)?;
         if !styled && pack.format == gp::FORMAT_PICTURE && pres == segment::Presentation::Emoji {
@@ -2536,22 +3175,122 @@ fn settings(v: &[u8], out: &mut [(u32, u32); FONT_SETTINGS]) -> Option<usize> {
 }
 
 /// The first `url(...)` of a `src` value: the bounds of what it names.
-fn url_of(v: &[u8]) -> Option<(usize, usize)> {
-    let s = find(v, b"url(")? + 4;
-    let e = (*fixed::at(v, s..)).iter().position(|&c| c == b')')? + s;
-    let (mut a, mut b) = (s, e);
+/// A `src` entry (CSS Fonts 4 §4.3): one the reference browser does not
+/// parse; one in a format or a technology it does not load (it fails);
+/// a `url()`; a `local()`.
+const SRC_BAD: u8 = 0;
+const SRC_FAIL: u8 = 2;
+const SRC_URL: u8 = 3;
+const SRC_LOCAL: u8 = 4;
+
+/// The `src` entry at `k` of `v`: where the next begins, its kind, and
+/// its URL's or name's bytes (quotes off).
+fn src_entry(v: &[u8], k: usize) -> (usize, u8, usize, usize) {
+    // The entry ends at a `,` outside quotes and parentheses.
+    let (mut e, mut q, mut depth) = (k, 0u8, 0i32);
+    while e < v.len() {
+        let c = *fixed::at(v, e);
+        if q != 0 {
+            q = if c == q { 0 } else { q };
+        } else if c == b'"' || c == b'\'' {
+            q = c;
+        } else {
+            depth += (c == b'(') as i32 - (c == b')') as i32;
+            if c == b',' && depth == 0 {
+                break;
+            }
+        }
+        e += 1;
+    }
+    let next = e + 1;
+    let (mut a, mut b) = (k, e);
     while a < b && is_space(*fixed::at(v, a)) {
         a += 1;
     }
     while b > a && is_space(*fixed::at(v, b - 1)) {
         b -= 1;
     }
-    if b > a + 1 && ((*fixed::at(v, a)) == b'"' || v[a] == b'\'') && (*fixed::at(v, b - 1)) == v[a]
-    {
-        a += 1;
-        b -= 1;
+    // `f(...)` at `a`: its inner bytes, quotes off, and where it ends.
+    let call = |a: usize, name: &[u8]| -> Option<(usize, usize, usize)> {
+        let rest = fixed::at(v, a..b);
+        if !rest.starts_with(name) {
+            return None;
+        }
+        let s = a + name.len();
+        let inner = fixed::at(v, s..b);
+        let close = match inner.first() {
+            Some(&c @ (b'"' | b'\'')) => {
+                let z = (*fixed::at(inner, 1..)).iter().position(|&x| x == c)? + 2;
+                z + (*fixed::at(inner, z..))
+                    .iter()
+                    .position(|&x| !is_space(x))?
+            }
+            _ => inner.iter().position(|&x| x == b')')?,
+        };
+        if *fixed::at(inner, close) != b')' {
+            return None;
+        }
+        let (mut x, mut y) = (s, s + close);
+        while x < y && is_space(*fixed::at(v, x)) {
+            x += 1;
+        }
+        while y > x && is_space(*fixed::at(v, y - 1)) {
+            y -= 1;
+        }
+        if y > x + 1 && matches!(*fixed::at(v, x), b'"' | b'\'') && *fixed::at(v, y - 1) == v[x] {
+            (x, y) = (x + 1, y - 1);
+        }
+        Some((x, y, s + close + 1))
+    };
+    let skip = |mut i: usize| {
+        while i < b && is_space(*fixed::at(v, i)) {
+            i += 1;
+        }
+        i
+    };
+    if let Some((x, y, end)) = call(a, b"local(") {
+        return (next, if skip(end) == b { SRC_LOCAL } else { SRC_BAD }, x, y);
     }
-    (b > a).then_some((a, b))
+    let Some((x, y, end)) = call(a, b"url(") else {
+        return (next, SRC_BAD, 0, 0);
+    };
+    let mut kind = SRC_URL;
+    let mut i = skip(end);
+    if let Some((f, g, end)) = call(i, b"format(") {
+        let t = fixed::at(v, f..g);
+        let quoted = f > 0 && matches!(*fixed::at(v, f - 1), b'"' | b'\'');
+        if find(t, b",").is_some()
+            || !quoted
+                && !words(
+                    b"truetype opentype woff woff2 collection embedded-opentype svg",
+                    t,
+                )
+        {
+            return (next, SRC_BAD, 0, 0);
+        }
+        let t = t.strip_suffix(b"-variations").unwrap_or(t);
+        if !words(b"truetype opentype woff woff2", t) {
+            kind = SRC_FAIL;
+        }
+        i = skip(end);
+    }
+    if let Some((f, g, end)) = call(i, b"tech(") {
+        for t in fixed::at(v, f..g).split(|&c| c == b',').map(trim) {
+            let mut l = [0u8; 20];
+            let n = t.len().min(20);
+            for (d, s) in l.iter_mut().zip(t) {
+                *d = s.to_ascii_lowercase();
+            }
+            let t = fixed::at(&l, ..n);
+            if words(b"color-sbix color-cbdt incremental", t) {
+                kind = SRC_FAIL;
+            } else if !words(b"variations features-opentype features-aat features-graphite color-colrv0 color-colrv1 color-svg palettes", t) {
+                return (next, SRC_BAD, 0, 0);
+            }
+        }
+        i = skip(end);
+    }
+    (next, if i == b { kind } else { SRC_BAD }, x, y)
 }
 
 /// A decimal ratio in eighths (`1.5` is 12), when it is a whole number of

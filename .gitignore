@@ -9,6 +9,9 @@
 /examples/
 /.git-shadow/
 
+# Published test suites, described in tests/conformance/README.md.
+/reference/
+
 # Generated build and local state. Unanchored: any host crate under a
 # shadow-tracked tier builds its own target/.
 target/

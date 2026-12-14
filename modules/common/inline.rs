@@ -312,7 +312,7 @@ struct Breaker<'t> {
     /// `overflow-wrap: anywhere` or `break-word`: a segment no line holds
     /// breaks between its grapheme clusters.
     emergency: bool,
-    /// The min-content pass (`Tree::text_widths`): the start edges of
+    /// The min-content pass (`Tree::text_width`): the start edges of
     /// inline boxes opening after white space on a line with content are a
     /// piece of their own, on neither the line before nor the text they
     /// open (the reference browser's min-content, measured with borders, paddings
@@ -1107,6 +1107,12 @@ pub fn opportunity(n: usize, item: impl Fn(usize) -> Item, k: usize, lb: u8) -> 
                 (Item::Space | Item::Tab, _) if cur == Item::Edge(false) => {
                     between(n, |i| break_value(item(i)), k + 1, rules)
                 }
+                // Boxes closing after a forced break and the white space
+                // it removed (`Stream`): the reference browser breaks
+                // after them, as after that space.
+                (Item::Break, _) if (a + 1..=k).all(|i| item(i) == Item::Edge(false)) => {
+                    Opportunity::Allowed
+                }
                 _ => Opportunity::None,
             }
         }
@@ -1397,8 +1403,33 @@ impl Tree {
     /// segment longer than the line, overflows it. Returns the number of
     /// lines.
     pub fn lines(&self, root: usize, w: i32, mut f: impl FnMut(Line)) -> u32 {
+        let mut b = self.breaker(root, w);
+        let mut lines = 0u32;
+        // One step past the last item: the end.
+        let mut idx = 0;
+        while idx <= self.nodes[root].nitems as u32 {
+            self.break_step(root, &mut b, idx);
+            for &l in &b.out[..b.nout] {
+                lines += 1;
+                f(l);
+            }
+            idx += 1;
+            #[cfg(not(feature = "panel"))]
+            if b.redo != 0 {
+                idx = b.redo - 1;
+                b.restart(idx);
+            }
+        }
+        lines
+    }
+
+    /// The breaker `lines` starts block `root` with at width `w`: apart
+    /// from it, so it is built by one copy, not one for each caller's `f`.
+    #[inline(never)]
+    fn breaker(&self, root: usize, w: i32) -> Breaker<'_> {
         let node = &self.nodes[root];
         let lb = node.line_break;
+        #[allow(unused_mut, reason = "a panel has no float bands to find")]
         let mut b = Breaker {
             wrap: node.white_space.wraps(),
             collapses: node.white_space.collapses(),
@@ -1457,23 +1488,7 @@ impl Tree {
         };
         #[cfg(not(feature = "panel"))]
         b.band();
-        let mut lines = 0u32;
-        // One step past the last item: the end.
-        let mut idx = 0;
-        while idx <= node.nitems as u32 {
-            self.break_step(root, &mut b, idx);
-            for &l in &b.out[..b.nout] {
-                lines += 1;
-                f(l);
-            }
-            idx += 1;
-            #[cfg(not(feature = "panel"))]
-            if b.redo != 0 {
-                idx = b.redo - 1;
-                b.restart(idx);
-            }
-        }
-        lines
+        b
     }
 
     /// `lines`' step at item `idx` of block `root` (one past the last: the
@@ -1523,6 +1538,9 @@ impl Tree {
                 if b.tedge != 0
                     || match self.item(root, idx.saturating_sub(1)).item {
                         Item::Atom => true,
+                        // Of no width after a forced break: nothing on
+                        // its line (`opportunity`).
+                        Item::Break => adv == 0,
                         Item::Space | Item::Tab => {
                             b.trail != 0
                                 && !b.collapses
@@ -2009,14 +2027,15 @@ impl Tree {
         h
     }
 
-    /// Block `root`'s content widths: min-content (its longest unbreakable
-    /// piece) and max-content (its longest line between forced breaks).
-    pub fn text_widths(&self, root: usize) -> (i32, i32) {
-        let mut min = 0;
-        self.lines(root, -1, |l| min = min.max(l.width));
-        let mut max = 0;
-        self.lines(root, i32::MAX, |l| max = max.max(l.width));
-        (min, max)
+    /// Block `root`'s min-content width (`min`: its longest unbreakable
+    /// piece) or max-content width (its longest line between forced
+    /// breaks).
+    pub fn text_width(&self, root: usize, min: bool) -> i32 {
+        let mut most = 0;
+        self.lines(root, if min { -1 } else { i32::MAX }, |l| {
+            most = most.max(l.width)
+        });
+        most
     }
 
     /// Lay out block `root`'s runs: each run's box is the union of its
@@ -2190,7 +2209,7 @@ impl Tree {
     fn mark(&self, n: usize, cp: u32) -> Option<Shaped> {
         let font = (self.nodes[n].font as usize).min(TEXT_FONTS - 1);
         let f = &self.shaped.fonts[font];
-        let (x, face) = pick_face(&self.shaped.faces, f, cp, None, Presentation::Any)?;
+        let (x, face) = pick_face(&self.shaped.faces, f, cp, Presentation::Any)?;
         let id = face.pack.glyph(cp);
         let adv =
             scale(face.pack.advance(id) as i32, f.size, face.pack.units_per_em) + bold_extra(f, x);
@@ -3155,15 +3174,14 @@ impl Run {
 /// The face of `font` that draws `cp`, the first character of a grapheme
 /// cluster asking for presentation `p` (`segment::requested`): the first in
 /// its fallback list that has it in the style `p` asks for (a colour face
-/// for VS16), else the first that has it; but `prefer` (the face of
-/// the text before) for a character every script shares, not a pictograph
-/// nor asked for in a style, when that face has it; the first face, to draw
-/// `.notdef`, when none has it. With one face there is no choice to make.
+/// for VS16), else the first that has it, a character every script shares
+/// (a space, punctuation) too, whatever face the text before is in (the
+/// reference browser, measured: D18); the first face, to draw `.notdef`,
+/// when none has it. With one face there is no choice to make.
 fn pick_face(
     faces: &[Option<Face<'static>>; MAX_FACES],
     font: &Font,
     cp: u32,
-    prefer: Option<u8>,
     p: Presentation,
 ) -> Option<(u8, Face<'static>)> {
     let face = |x: u8| faces.get(x as usize).copied().flatten();
@@ -3171,19 +3189,6 @@ fn pick_face(
     if MAX_FACES == 1 {
         let x = order.clone().find(|&x| face(x).is_some())?;
         return face(x).map(|f| (x, f));
-    }
-    // A pictograph is not a shared character: it takes the first face that
-    // has it, as at the start of a run.
-    if let Some(x) = prefer {
-        if let Some(f) = face(x) {
-            if shape::script_of(cp) == Script::Common
-                && p == Presentation::Any
-                && segment::grapheme_value(cp) & segment::data::EXT_PICT == 0
-                && f.pack.has(cp)
-            {
-                return Some((x, f));
-            }
-        }
     }
     if let Some((x, _)) = shape::face_for(order.clone(), |x| face(x).map(|f| f.pack), cp, p) {
         return face(x).map(|f| (x, f));
@@ -3288,14 +3293,10 @@ fn shape_block(t: &mut Text, nodes: &[Node], item0: usize, overflowed: &mut bool
     let end = t.nitems;
     let last_font = TEXT_FONTS as u8 - 1;
     let mut k = item0;
-    // The face of the text before, in its font: a shared character
-    // (a space, punctuation) stays in it.
-    let mut prev: Option<(u8, u8)> = None;
     while k < end {
         let c = t.items[k];
         if c.item == Item::Break {
             k += 1;
-            prev = None;
             continue;
         }
         if let Item::Edge(_) | Item::Atom = c.item {
@@ -3306,7 +3307,6 @@ fn shape_block(t: &mut Text, nodes: &[Node], item0: usize, overflowed: &mut bool
         }
         let font = fixed::at(nodes, c.node as usize).font.min(last_font);
         let f = t.fonts[font as usize];
-        let prefer = prev.filter(|p| p.0 == font).map(|p| p.1);
         let pres = cluster_presentation(t, item0, end, k);
         // A joiner (ZWJ, ZWNJ) opening a stretch, as after a change of
         // font, takes the face and level of the character it joins: it
@@ -3330,7 +3330,7 @@ fn shape_block(t: &mut Text, nodes: &[Node], item0: usize, overflowed: &mut bool
                 }
             }
         }
-        let Some((face_ix, face)) = pick_face(&t.faces, &f, pick, prefer, pres) else {
+        let Some((face_ix, face)) = pick_face(&t.faces, &f, pick, pres) else {
             // No face at all: nothing draws, nothing advances.
             k += 1;
             continue;
@@ -3394,7 +3394,7 @@ fn shape_block(t: &mut Text, nodes: &[Node], item0: usize, overflowed: &mut bool
             // face; a cluster's start picks its own.
             if starts_cluster(t, item0, end, seg) {
                 let pres = cluster_presentation(t, item0, end, seg);
-                match pick_face(&t.faces, &f, cp, Some(face_ix), pres) {
+                match pick_face(&t.faces, &f, cp, pres) {
                     Some((x, _)) if x == face_ix => {}
                     _ => break,
                 }
@@ -3474,7 +3474,6 @@ fn shape_block(t: &mut Text, nodes: &[Node], item0: usize, overflowed: &mut bool
             t.nglyphs += 1;
         }
         share_ligatures(t, item0, end, glyph0, &at[..n]);
-        prev = Some((font, face_ix));
         k = seg;
     }
 }

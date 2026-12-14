@@ -2731,7 +2731,8 @@ fn propagate(b: &mut [Glyph], i: usize, rtl: bool, depth: u32) {
         b[i].y_offset += b[j].y_offset;
         if rtl {
             for k in j + 1..=i {
-                b[i].x_offset += b[k].x_advance;
+                let a = fixed::at(&b[..], k).x_advance;
+                b[i].x_offset += a;
             }
         } else {
             for k in j..i {
@@ -2867,7 +2868,11 @@ pub fn shape<G: Store>(
     shapers::setup_masks(&plan, face, buf);
     for g in buf.glyphs[..buf.len].iter_mut() {
         if plan.shaper == Shaper::Default {
-            g.id = face.pack.glyph(g.cp);
+            // A non-breaking hyphen the face lacks is its hyphen, as
+            // HarfBuzz's normalization draws it (`shapers` likewise); a
+            // build of one face has it refused by the compiler instead.
+            let nb = COMPLEX && g.cp == 0x2011 && !face.pack.has(g.cp);
+            g.id = face.pack.glyph(if nb { 0x2010 } else { g.cp });
         }
         g.props = face.glyph_props(g.id);
         g.lig = 0;

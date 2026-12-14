@@ -641,9 +641,10 @@ fn reorder_marks_arabic<G: Store>(buf: &mut Glyphs<G>, mut start: usize, end: us
         // Rotate [start, j) so that [i, j) comes first.
         let mut tmp = [Glyph::default(); 32];
         let n = (j - i).min(32);
-        tmp[..n].copy_from_slice(&buf.glyphs[i..i + n]);
+        super::fixed::at_mut(&mut tmp[..], ..n).copy_from_slice(at(&buf.glyphs[..], i..i + n));
         super::move_within(&mut buf.glyphs, start, i, start + n);
-        buf.glyphs[start..start + n].copy_from_slice(&tmp[..n]);
+        super::fixed::at_mut(&mut buf.glyphs[..], start..start + n)
+            .copy_from_slice(at(&tmp[..], ..n));
         let new_start = start + n;
         let new_cc = if cc == 220 { 22 } else { 26 };
         while start < new_start {

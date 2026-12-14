@@ -159,7 +159,7 @@ impl Fonts {
                     }
                     let mut p = [0u8; 256];
                     let n = path.len().min(p.len() - 1);
-                    p[..n].copy_from_slice(&path[..n]);
+                    super::draw::fixed::put(&mut p, 0, super::draw::fixed::at(path, ..n));
                     let fd = unsafe {
                         (sys.provider_call)(
                             -1,

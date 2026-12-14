@@ -121,6 +121,41 @@ impl C {
         t
     }
 
+    /// Cell `e`'s block-level children are placed as its table's
+    /// `direction` says (over-constrained margins, static positions), its
+    /// text as its own does (the reference browser): a cell that is a
+    /// block takes its table's `DIR_RTL` (`block.rs` `flow`), last, over
+    /// any direction it switches to under a condition; its side stays its
+    /// own `text-align`'s (`rtl` its own direction).
+    pub(super) fn cell_dir_row(&mut self, e: u16, rtl: bool, any_dir: bool) {
+        let el = self.els[e as usize];
+        if el.kind != K_BLOCK || !self.cell(e) {
+            return;
+        }
+        let mut t = el.parent;
+        while t != NO && self.els[t as usize].kind != K_TABLE {
+            t = self.els[t as usize].parent;
+        }
+        let trtl = t != NO && self.els[t as usize].st_rtl;
+        if trtl == rtl && !any_dir {
+            return;
+        }
+        let side = self
+            .own_value(e, b"text-align")
+            .and_then(|v| text_align(v, rtl))
+            .unwrap_or(if rtl { TA_END } else { TA_START });
+        let r = Row {
+            cond: None,
+            st: Style {
+                mask: M_TEXT,
+                text: TX_ALIGN,
+                text_align: side & 3 | if trtl { TA_RTL } else { 0 },
+                ..STYLE0
+            },
+        };
+        self.push_row(r, el.pos);
+    }
+
     /// Whether `display: <table part>` on `e` (of kind `kind`) is what Prism
     /// laid it out as.
     pub(super) fn table_display(&mut self, e: u16, kind: u8) -> bool {
@@ -1585,8 +1620,10 @@ impl C {
 }
 
 /// Colour `bg` over `l`: a translucent `bg` over an opaque `l` composed
-/// as the rasteriser draws one over the other onto an opaque pixel
-/// (`div255(c a + dst (255 - a))`); `bad` over a translucent `l`.
+/// as the reference browser's renderer draws one over the other: its
+/// premultiplied source rounded, plus `dst (256 - a) >> 8` (measured on
+/// 2,000 random colours, alphas and backdrops); `bad` over a translucent
+/// `l`.
 fn over(l: &mut [u8; 4], bad: &mut bool, bg: [u8; 4]) {
     let a = u32::from(bg[3]);
     if a == 0 {
@@ -1597,7 +1634,8 @@ fn over(l: &mut [u8; 4], bad: &mut bool, bg: [u8; 4]) {
     } else {
         *bad |= l[3] != 255;
         for ch in 0..3 {
-            l[ch] = ((u32::from(bg[ch]) * a + u32::from(l[ch]) * (255 - a) + 127) / 255) as u8;
+            l[ch] =
+                ((u32::from(bg[ch]) * a + 127) / 255 + ((u32::from(l[ch]) * (256 - a)) >> 8)) as u8;
         }
     }
 }

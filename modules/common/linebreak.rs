@@ -129,15 +129,31 @@ fn aksara(c: u8, dotted: bool) -> bool {
 }
 
 /// A sequence of values, read through `at`, `n` long, CJ resolved as `cj`.
+/// The rules read the few positions around a boundary many times over,
+/// and each read is a table search: the last read at each position modulo
+/// 8 is kept (`seen`: the position above the value, `u32::MAX` none).
 struct Seq<F> {
     n: usize,
     at: F,
     cj: u8,
+    seen: [core::cell::Cell<u32>; 8],
 }
 
 impl<F: Fn(usize) -> u8> Seq<F> {
+    /// The value at `i`, read once while it stays kept.
+    fn at(&self, i: usize) -> u8 {
+        let e = &self.seen[i & 7];
+        let k = e.get();
+        if k >> 8 == i as u32 {
+            return k as u8;
+        }
+        let v = (self.at)(i);
+        e.set((i as u32) << 8 | v as u32);
+        v
+    }
+
     fn class(&self, i: usize) -> u8 {
-        fold((self.at)(i) & CLASS, self.cj)
+        fold(self.at(i) & CLASS, self.cj)
     }
 
     /// The real position before `i`.
@@ -145,7 +161,7 @@ impl<F: Fn(usize) -> u8> Seq<F> {
         let mut j = i;
         while j > 0 {
             j -= 1;
-            if (self.at)(j) != SKIP {
+            if self.at(j) != SKIP {
                 return Some(j);
             }
         }
@@ -155,7 +171,7 @@ impl<F: Fn(usize) -> u8> Seq<F> {
     /// The real position at or after `i`.
     fn real_from(&self, mut i: usize) -> Option<usize> {
         while i < self.n {
-            if (self.at)(i) != SKIP {
+            if self.at(i) != SKIP {
                 return Some(i);
             }
             i += 1;
@@ -181,7 +197,7 @@ impl<F: Fn(usize) -> u8> Seq<F> {
     /// The value of the unit `i` is in: its base's, or AL's for a mark with
     /// no base (LB10).
     fn unit(&self, i: usize) -> u8 {
-        let v = (self.at)(self.base(i));
+        let v = self.at(self.base(i));
         if matches!(v & CLASS, CM | ZWJ) {
             AL
         } else {
@@ -236,6 +252,7 @@ pub fn between(n: usize, at: impl Fn(usize) -> u8, i: usize, rules: u8) -> Oppor
         n,
         at,
         cj: if rules & R_CJ_ID != 0 { ID } else { NS },
+        seen: [const { core::cell::Cell::new(u32::MAX) }; 8],
     };
     let Some(b) = s.real_from(i) else { return No };
     let Some(a) = s.prev(b) else { return No };

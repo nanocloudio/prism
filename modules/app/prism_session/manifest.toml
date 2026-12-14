@@ -5,8 +5,11 @@ hardware_targets = ["wasm", "bcm2712", "linux", "rp2350"]
 # Fluxor's rasteriser, the draw encoder) passed Fluxor's 512 KiB module
 # image at the default `-O` (526 KB on AArch64, 2026-11-28); at `s` it was
 # 418 KB, and the panel's Thumb build 166 KB. The compiler has since moved
-# to its own module (`prism_compile` as a service, 2026-12-01). Measured on the Pico 2 W at `s`: the panel
-# session's worst step (its first frame) is 14.6 ms of its 40 ms deadline.
+# to its own module (`prism_compile` as a service, 2026-12-01). Measured on the Pico 2 W at `z` (2026-12-15):
+# the panel session's longest step encodes its first frame (the SHA-256 of
+# the held glyph pack), about 25 ms of its 40 ms deadline; building and
+# laying out a frame are a step each, about 16 and 10 ms for the panel
+# menu (T4.1.155).
 [build]
 opt_level = "z"
 

@@ -142,7 +142,7 @@ pub struct Pic {
     pub tile: (i32, i32),
 }
 
-/// A broken `<img>` with no `alt`: the reference browser's bordered box and its icon.
+/// A broken `<img>` with no `alt`: the reference browser's bordered box, with Prism's own icon.
 const BROKEN_ICON: u8 = 1;
 /// A broken `<img alt="">`: the bordered box alone, nothing unsized.
 const BROKEN_BOX: u8 = 2;
@@ -2942,7 +2942,7 @@ impl C {
     /// replaced box, so its `width` and `height` attributes do nothing);
     /// with no `alt`, a box of the size its rules and attributes give
     /// (24 x 24, ratio 1, when they give none) with a recessed border and
-    /// the broken-image icon (`broken_svg`); with `alt=""` the same box
+    /// Prism's own broken-image icon (`broken_svg`, D35 amended); with `alt=""` the same box
     /// with no icon, and no box at all when nothing sizes it. `src` is
     /// already the 24 x 24 empty SVG the driver made.
     pub fn pic_broken(&mut self, k: usize) {
@@ -2957,7 +2957,7 @@ impl C {
         }
         self.pic_warning(
             k,
-            msg!(b"this image cannot be read or is no image: it is drawn as the browser draws a broken image: "),
+            msg!(b"this image cannot be read or is no image: it is drawn as a broken image: "),
         );
         let alt = self.attr(e, b"alt");
         let Some(a) = alt.filter(|a| a.val.n > 0) else {
@@ -6390,10 +6390,7 @@ impl C {
                 return;
             }
             if el.has_text && el.elems > 0 {
-                self.error(
-                    pos,
-                    msg!(b"an element holds text or elements, not both"),
-                );
+                self.error(pos, msg!(b"an element holds text or elements, not both"));
             }
             let bound_text = self.attr(e as u16, b"data-text").is_some()
                 || self.attr(e as u16, b"data-field").is_some();
@@ -6641,6 +6638,18 @@ impl C {
                     last = at;
                     false
                 } else {
+                    // A positioned block splits no line in the reference
+                    // browser: the text after it goes on the line before
+                    // it, which Prism's split would break.
+                    if first != NO
+                        && out_of_flow(self.layout_of(at).position)
+                        && self.inline_after(b, at)
+                    {
+                        self.error(
+                            self.els[at as usize].pos,
+                            msg!(b"a positioned block amid inline content"),
+                        );
+                    }
                     true
                 }
             };
@@ -7322,7 +7331,8 @@ impl C {
                     }
                     // Borders are cascaded whole (`border_plan`).
                     if border_prop(self.bytes(decl.prop)).is_some() {
-                        if m.cond != Cond::True && !rule.ua {
+                        if m.cond != Cond::True && !rule.ua && !matches!(el.kind, K_TGROUP | K_TROW)
+                        {
                             self.border_cond(e16, i, decl, &mut borders, &mut row);
                         }
                         continue;
@@ -7446,6 +7456,7 @@ impl C {
             // (`marker.rs`).
             self.indent_row(e16);
             self.marker_row(e16);
+            self.cell_dir_row(e16, rtl, any_dir);
             // A box laid out as a block or a flex row under a condition,
             // and its children: margins as the block collapses them.
             self.flip_margins(e16, el.pos);
@@ -8712,6 +8723,14 @@ impl C {
             base: None,
         };
         let mut any = false;
+        // Rows and row groups have no borders in the separated model
+        // (CSS 2.1 §17.6.1), the only one Prism admits.
+        let n = if matches!(self.els[e as usize].kind, K_TGROUP | K_TROW) {
+            0
+        } else {
+            ms.len()
+        };
+        let ms = fixed::at(ms, ..n);
         for (i, m) in ms.iter().enumerate() {
             let rule = self.rules[m.rule as usize];
             for d in rule.decl..rule.decl + rule.ndecl {
@@ -10874,10 +10893,7 @@ impl C {
                         }
                     } else if focus && p == b"outline-offset" {
                     } else if focus {
-                        self.error(
-                            decl.pos,
-                            msg!(b"`:focus-visible` sets only `outline`"),
-                        );
+                        self.error(decl.pos, msg!(b"`:focus-visible` sets only `outline`"));
                     } else if html
                         && matches!(
                             as_word(p),
@@ -11400,12 +11416,7 @@ impl C {
                         self.error(a.pos, msg!(b"`dir=\"auto\"` takes its direction from static text: on bound text it would change with the model"));
                     }
                 }
-                _ => self.error_span(
-                    a.pos,
-                    b"attribute ",
-                    a.name,
-                    msg!(b" is not admitted"),
-                ),
+                _ => self.error_span(a.pos, b"attribute ", a.name, msg!(b" is not admitted")),
             }
         }
         if flags & F_HOLD != 0 && u32_at(rec, N_VERB) == 0 {
@@ -18052,8 +18063,10 @@ fn name_char(c: u8, also: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c >= 0x80 || (also != 0 && c == also)
 }
 
-/// The icon drawn where an image cannot be read, 16 x 16: `0` clear, `1`
-/// #b1b1b1, `2` #ffffff, `3` #e5e5e5, every pixel opaque or clear.
+/// The icon drawn where an image cannot be read, 16 x 16: Prism's own (a
+/// picture frame), not the reference browser's, which is MPL-2.0 (D35
+/// amended, register #134). `0` clear, `1` #b1b1b1, `2` #ffffff, `3`
+/// #e5e5e5, every pixel opaque or clear.
 const BROKEN_IMAGE: [[u8; 16]; 16] = [
     *b"0000000000000000",
     *b"0000000000000000",

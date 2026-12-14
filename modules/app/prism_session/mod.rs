@@ -349,9 +349,13 @@ struct Session {
     want_class: u8,
 
     dirty: bool,
-    /// The phase of the frame being made (`MAKE_*`, `begin_frame`), the
-    /// node its focus rings, and whether the timeline alone asked for it.
+    /// The phase of the frame being made (`MAKE_*`, `begin_frame`), its
+    /// composition, the node its focus rings, and whether the timeline
+    /// alone asked for it.
     making: u8,
+    composing: instance::Composing,
+    /// What reads the frames (`SINK_*`, `module_new`).
+    sink: u8,
     ring: u16,
     frame_tick: bool,
     /// A frame is going out: the next band's first row, and the current
@@ -617,10 +621,19 @@ mod params_def {
 }
 
 /// The phases of making a frame (`Session::making`): none, painting next,
-/// encoding next.
+/// encoding next, laying out next, building again next.
 const MAKE_NONE: u8 = 0;
 const MAKE_PAINT: u8 = 1;
 const MAKE_FINISH: u8 = 2;
+const MAKE_LAYOUT: u8 = 3;
+const MAKE_BUILD: u8 = 4;
+
+/// What reads the frames (`Session::sink`): nothing, so none is made; the
+/// laid-out page alone (input is hit-tested against it, the accessibility
+/// tree is written from it), so it is not painted; a display.
+const SINK_NONE: u8 = 0;
+const SINK_LAYOUT: u8 = 1;
+const SINK_FRAME: u8 = 2;
 
 fn clamp_dims(w: i32, h: i32) -> (i32, i32) {
     (w.max(MIN_W).min(MAX_W), h.max(MIN_H).min(MAX_H))
@@ -630,11 +643,27 @@ fn log(s: &Session, msg: &[u8]) {
     unsafe { dev_log(&*s.syscalls, 3, msg.as_ptr(), msg.len()) };
 }
 
-/// Start a frame: adopt pending geometry, rebuild the tree and lay it out.
-/// The frame is made a phase a step (`making`): this one, then painting
-/// (`paint_frame`), then the draw list's encoding or rasterising
-/// (`finish_frame`). A new frame of the panel menu on the RP2350 takes
-/// about 50 ms, more than its 40 ms step deadline, in one step.
+/// A zeroed block of `size` bytes from the heap; null, said as `what`,
+/// when the heap cannot hold it.
+#[inline(never)]
+fn zeroed(s: &Session, size: usize, what: &[u8]) -> *mut u8 {
+    let block = unsafe { ((*s.syscalls).heap_alloc)(size as u32) };
+    if block.is_null() {
+        log(s, what);
+    } else {
+        unsafe { ptr::write_bytes(block, 0, size) };
+    }
+    block
+}
+
+/// Start a frame: adopt pending geometry and rebuild the tree. The frame
+/// is made a phase a step (`making`): this one, then laying the tree out
+/// (`layout_frame`; a windowed list may want it built again, `build_frame`,
+/// and laid out again), then painting (`paint_frame`), then the draw
+/// list's encoding or rasterising (`finish_frame`). On the RP2350 the
+/// panel menu's first frame builds in about 16 ms (with the document's
+/// reading), lays out in 10, paints in 2 and encodes in 25 (the SHA-256 of
+/// the held glyph pack), each a step under its 40 ms deadline.
 #[inline(never)]
 fn begin_frame(s: &mut Session) {
     s.width = s.want_w;
@@ -660,7 +689,37 @@ fn begin_frame(s: &mut Session) {
     // What changes from here on asks for the next frame.
     s.dirty = false;
     s.frame_tick = s.tick;
-    s.ring = compose(s);
+    s.composing = instance::Composing::begin(&s.tree, &mut s.input, s.width, s.height);
+    build_frame(s);
+}
+
+/// Build the tree from the document and the model.
+#[inline(never)]
+fn build_frame(s: &mut Session) {
+    s.making = MAKE_LAYOUT;
+    match doc(&s.doc, s.doc_len) {
+        Ok(doc) => s.composing.build(&doc, &mut s.tree, &s.model, &mut s.input),
+        Err(_) => {
+            s.tree.clear();
+            composed(s, layout::NONE);
+        }
+    }
+}
+
+/// Lay the built tree out (`inline(never)`, as every other part of
+/// making a frame is, so layout's recursion starts under one small frame).
+#[inline(never)]
+fn layout_frame(s: &mut Session) {
+    match s.composing.layout(&mut s.tree, &mut s.input) {
+        Some(ring) => composed(s, ring),
+        None => s.making = MAKE_BUILD,
+    }
+}
+
+/// The frame is composed, its focus ring on `ring`: ask for the records
+/// and say the offsets it needs, and paint it next.
+fn composed(s: &mut Session, ring: u16) {
+    s.ring = ring;
     ask_for_records(s);
     #[cfg(not(feature = "panel"))]
     say_scrolls(s);
@@ -671,24 +730,27 @@ fn begin_frame(s: &mut Session) {
 /// and write its accessibility tree.
 #[inline(never)]
 fn paint_frame(s: &mut Session) {
-    paint(s, s.ring);
-    // A focused text field shows its caret, ring or not.
-    let (field, key) = focused_field(s);
-    if field != layout::NONE {
-        let (caret, anchor) = if key == s.field.key {
-            // While composing, the caret after the composition.
-            let p = scalars(&s.field.preedit[..s.field.preedit_len]);
-            let lo = s.field.caret.min(s.field.anchor);
-            if s.field.composing {
-                (Some(lo + p), None)
+    // Painted only for a display (`sink`).
+    if s.sink == SINK_FRAME {
+        paint(s, s.ring);
+        // A focused text field shows its caret, ring or not.
+        let (field, key) = focused_field(s);
+        if field != layout::NONE {
+            let (caret, anchor) = if key == s.field.key {
+                // While composing, the caret after the composition.
+                let p = scalars(&s.field.preedit[..s.field.preedit_len]);
+                let lo = s.field.caret.min(s.field.anchor);
+                if s.field.composing {
+                    (Some(lo + p), None)
+                } else {
+                    (Some(s.field.caret), Some(s.field.anchor))
+                }
             } else {
-                (Some(s.field.caret), Some(s.field.anchor))
-            }
-        } else {
-            (None, None)
-        };
-        s.tree
-            .paint_caret(&mut s.list, field, caret, anchor, s.scale);
+                (None, None)
+            };
+            s.tree
+                .paint_caret(&mut s.list, field, caret, anchor, s.scale);
+        }
     }
     build_tree(s);
     if s.tree.overflowed || s.list.overflowed {
@@ -705,7 +767,8 @@ fn paint_frame(s: &mut Session) {
 #[inline(never)]
 fn finish_frame(s: &mut Session) {
     s.making = MAKE_NONE;
-    s.in_frame = true;
+    // Nowhere to send it (`sink`): the frame is dropped.
+    s.in_frame = s.sink == SINK_FRAME;
     s.next_row = 0;
     s.end_row = s.dev_h;
     s.damaged = false;
@@ -725,19 +788,10 @@ fn finish_frame(s: &mut Session) {
     }
 }
 
-/// Build the tree from the document and the model and lay it out: the
-/// node to ring with focus. Kept out of `begin_frame` (`inline(never)`),
-/// as the rest of the frame's phases are, so layout's recursion starts
-/// under one small frame rather than every phase's locals.
+/// The document the session holds, parsed (one call for every reader).
 #[inline(never)]
-fn compose(s: &mut Session) -> u16 {
-    match document::Doc::parse(&s.doc[..s.doc_len]) {
-        Ok(doc) => instance::compose(&doc, &mut s.tree, &s.model, s.width, s.height, &mut s.input),
-        Err(_) => {
-            s.tree.clear();
-            layout::NONE
-        }
-    }
+fn doc(b: &Arr<u8, DOC_BYTES>, n: usize) -> Result<document::Doc<'_>, document::Invalid> {
+    document::Doc::parse(&b[..n])
 }
 
 /// Paint the laid-out tree into the draw list, the overlay scrollbar of
@@ -756,16 +810,16 @@ fn paint(s: &mut Session, ring: u16) {
 /// the heap the first time).
 #[inline(never)]
 fn draw_pixels(s: &mut Session) {
-    let sys = unsafe { &*s.syscalls };
     if s.renderer.is_null() {
-        let size = render::Renderer::SIZE;
-        let block = unsafe { (sys.heap_alloc)(size as u32) };
+        let block = zeroed(
+            s,
+            render::Renderer::SIZE,
+            b"[prism] the heap cannot hold the renderer",
+        );
         if block.is_null() {
-            log(s, b"[prism] the heap cannot hold the renderer");
             return;
         }
         unsafe {
-            ptr::write_bytes(block, 0, size);
             s.renderer = render::Renderer::init(block, None, None, s.fonts.packs());
         }
     }
@@ -840,32 +894,30 @@ fn encode_draw(s: &mut Session) {
 #[inline(never)]
 fn say_digest(s: &Session) {
     let d = unsafe { &*s.draw };
-    let bytes = &d.buf[..d.len];
-    let mut m = [0u8; 64];
-    let mut o = resource::Out::new(&mut m);
-    o.put(b"[prism] frame digest=");
-    let h = document::fnv(bytes);
-    for k in (0..8).rev() {
-        o.push(b"0123456789abcdef"[(h >> (k * 4)) as usize & 15]);
+    let h = document::fnv(&d.buf[..d.len]);
+    let mut m = *b"[prism] frame digest=00000000 bytes=0000000000";
+    for k in 0..8 {
+        m[28 - k] = b"0123456789abcdef"[(h >> (k * 4)) as usize & 15];
     }
-    o.put(b" bytes=");
-    let mut digits = [0u8; 10];
-    let mut n = 0;
-    let mut v = bytes.len();
+    // The length's digits end at `e`, written from there back.
+    let (mut e, mut v) = (36, d.len);
     loop {
-        digits[n] = b'0' + (v % 10) as u8;
-        n += 1;
+        e += 1;
         v /= 10;
         if v == 0 {
             break;
         }
     }
-    while n > 0 {
-        n -= 1;
-        o.push(digits[n]);
+    let (mut i, mut v) = (e, d.len);
+    loop {
+        i -= 1;
+        *fixed::at_mut(&mut m, i) = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
     }
-    let len = o.len;
-    log(s, &m[..len]);
+    log(s, fixed::at(&m, ..e));
 }
 
 /// Send the frame's draw stream on; whether anything moved. The frame is
@@ -1125,7 +1177,7 @@ fn skip(sys: &SyscallTable, chan: i32, mut n: usize) {
     let mut scratch = [0u8; 64];
     while n > 0 {
         let k = n.min(scratch.len());
-        if !read_exact(sys, chan, &mut scratch[..k]) {
+        if !read_exact(sys, chan, fixed::at_mut(&mut scratch[..], ..k)) {
             return;
         }
         n -= k;
@@ -1260,7 +1312,7 @@ fn read_images(s: &mut Session) {
 fn reset_rasters(s: &mut Session) {
     let sys = unsafe { &*s.syscalls };
     if images::RASTER_BYTES == 0 || s.rasters.is_null() {
-        let raster = document::Doc::parse(&s.doc[..s.doc_len]).is_ok_and(|d| {
+        let raster = doc(&s.doc, s.doc_len).is_ok_and(|d| {
             (0..d.resource_count()).any(|k| d.resource(k).dest == resource::dest::IMAGE)
         });
         if raster {
@@ -1281,7 +1333,7 @@ fn reset_rasters(s: &mut Session) {
     }
     unsafe { (sys.heap_free)(r.px) };
     r.px = ptr::null_mut();
-    let doc = document::Doc::parse(&s.doc[..s.doc_len]).ok();
+    let doc = doc(&s.doc, s.doc_len).ok();
     let (old, mut hash, mut done, mut used) = (r.hash, [0u64; 32], 0u32, 0usize);
     s.images.release(
         |key, w, h| {
@@ -1322,7 +1374,7 @@ fn url_hash(r: document::Resource) -> u64 {
 
 /// Log what became of raster image `k`, its URL named: `why`.
 fn raster_log(s: &Session, k: usize, why: &[u8]) {
-    let Ok(doc) = document::Doc::parse(&s.doc[..s.doc_len]) else {
+    let Ok(doc) = doc(&s.doc, s.doc_len) else {
         return;
     };
     let mut m = Arr([0u8; 320]);
@@ -1389,7 +1441,7 @@ fn read_rasters(s: &mut Session) {
     let (req, resp) = (s.decode_out, s.decoded_in);
     match r.phase {
         R_IDLE => {
-            let Ok(doc) = document::Doc::parse(&s.doc[..s.doc_len]) else {
+            let Ok(doc) = doc(&s.doc, s.doc_len) else {
                 return;
             };
             // A lazy image (`loading=lazy`) once its box is near.
@@ -2563,7 +2615,7 @@ fn emit(s: &mut Session, t: Target) {
 /// log (a graph with nothing on `commands` still says where it went).
 #[inline(never)]
 fn follow_link(s: &mut Session, t: Target) {
-    let Ok(doc) = document::Doc::parse(&s.doc[..s.doc_len]) else {
+    let Ok(doc) = doc(&s.doc, s.doc_len) else {
         return;
     };
     if !t.has_arg || t.arg as usize >= doc.node_count() {
@@ -2606,12 +2658,12 @@ fn read_model(s: &mut Session) {
             return;
         }
         let n = (len as usize).min(s.msg_buf.len());
-        let payload = &s.msg_buf;
+        let payload = fixed::at(&s.msg_buf[..], ..n);
         if ty == images::MSG_IMAGE {
-            if s.images.apply(&payload[..n]) {
+            if s.images.apply(payload) {
                 s.dirty = true;
             }
-        } else if s.model.apply(ty, &payload[..n]) == Applied::Commit {
+        } else if s.model.apply(ty, payload) == Applied::Commit {
             s.dirty = true;
             // The application's state does not hold the media's: set it
             // again over whatever it reset.
@@ -2649,13 +2701,13 @@ fn media_values(s: &mut Session) {
         s.model.set_int(v.nosource, failed as i32);
         let mut c = [0u8; 12];
         let n = media::clock(m.time, &mut c);
-        s.model.set_text(v.clock, &c[..n]);
+        s.model.set_text(v.clock, fixed::at(&c[..], ..n));
         let n = if m.duration > 0 {
             media::clock(m.duration, &mut c)
         } else {
             0
         };
-        s.model.set_text(v.length, &c[..n]);
+        s.model.set_text(v.length, fixed::at(&c[..], ..n));
     }
 }
 
@@ -2707,7 +2759,7 @@ fn open_media(s: &mut Session) {
         if s.media[k].opened {
             continue;
         }
-        let Ok(doc) = document::Doc::parse(&s.doc[..s.doc_len]) else {
+        let Ok(doc) = doc(&s.doc, s.doc_len) else {
             return;
         };
         let m = doc.media(k);
@@ -2773,7 +2825,7 @@ fn read_media(s: &mut Session) {
         if ty != media::MSG_STATE {
             continue;
         }
-        let Some(r) = media::State::decode(&p[..(len as usize).min(p.len())]) else {
+        let Some(r) = media::State::decode(fixed::at(&p[..], ..(len as usize).min(p.len()))) else {
             continue;
         };
         let k = r.id as usize;
@@ -3053,17 +3105,14 @@ pub unsafe extern "C" fn module_new(
             -1
         };
         if s.a11y_out >= 0 || s.text_in >= 0 || s.actions_in >= 0 {
-            let size = core::mem::size_of::<Access>();
-            let block = ((*s.syscalls).heap_alloc)(size as u32);
-            if block.is_null() {
-                log(
-                    s,
-                    b"[prism] the heap cannot hold text fields and the accessibility tree",
-                );
+            s.access = zeroed(
+                s,
+                core::mem::size_of::<Access>(),
+                b"[prism] the heap cannot hold text fields and the accessibility tree",
+            ) as *mut Access;
+            if s.access.is_null() {
                 return -12;
             }
-            ptr::write_bytes(block, 0, size);
-            s.access = block as *mut Access;
         }
         s.draw_limits = video_draw::Limits {
             resource_bytes: 16384,
@@ -3097,14 +3146,14 @@ pub unsafe extern "C" fn module_new(
             s.decode_out = dev_channel_port(&*s.syscalls, 1, 7);
             s.decoded_in = dev_channel_port(&*s.syscalls, 0, 12);
             if s.decode_out >= 0 && s.decoded_in >= 0 {
-                let size = core::mem::size_of::<Rasters>();
-                let block = ((*s.syscalls).heap_alloc)(size as u32);
-                if block.is_null() {
-                    log(s, b"[prism] the heap cannot hold the image decoding");
+                s.rasters = zeroed(
+                    s,
+                    core::mem::size_of::<Rasters>(),
+                    b"[prism] the heap cannot hold the image decoding",
+                ) as *mut Rasters;
+                if s.rasters.is_null() {
                     return -12;
                 }
-                ptr::write_bytes(block, 0, size);
-                s.rasters = block as *mut Rasters;
             }
         }
         if s.loader.path_len == 0 {
@@ -3123,26 +3172,33 @@ pub unsafe extern "C" fn module_new(
         s.want_h = DEFAULT_H;
         s.want_class = st::SIZE_EXPANDED;
         s.dirty = true;
+        s.sink = SINK_FRAME;
         if s.draw_out >= 0 {
-            let size = core::mem::size_of::<DrawOut>();
-            let block = ((*s.syscalls).heap_alloc)(size as u32);
-            if block.is_null() {
-                log(s, b"[prism] the heap cannot hold the draw output");
+            s.draw = zeroed(
+                s,
+                core::mem::size_of::<DrawOut>(),
+                b"[prism] the heap cannot hold the draw output",
+            ) as *mut DrawOut;
+            if s.draw.is_null() {
                 return -12;
             }
-            ptr::write_bytes(block, 0, size);
-            s.draw = block as *mut DrawOut;
             ptr::write(
                 &raw mut (*s.draw).enc,
                 video_draw::Encoder::new(s.draw_limits),
             );
-        } else if s.pixels_out < 0 {
-            log(s, b"[prism] neither pixels nor draw is wired");
-        } else if !ACTIVE.rasterises {
+        } else if s.pixels_out < 0 || !ACTIVE.rasterises {
             log(
                 s,
-                b"[prism] this profile draws no pixels: wire `draw` to the panel",
+                if s.pixels_out < 0 {
+                    b"[prism] neither pixels nor draw is wired"
+                } else {
+                    &b"[prism] this profile draws no pixels: wire `draw` to the panel"[..]
+                },
             );
+            // No display: a port unwired is negative, and their `&` is
+            // only when all are.
+            let reads = s.a11y_out & s.pointer_in & s.nav_in & s.keys_in & s.text_in & s.actions_in;
+            s.sink = if reads >= 0 { SINK_LAYOUT } else { SINK_NONE };
         }
         0
     }
@@ -3160,6 +3216,18 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
         return StepReturn::error(-1);
     }
     let s = unsafe { &mut *(state as *mut Session) };
+    // A frame being composed is built and laid out a step each, with
+    // nothing read in between: what reads the tree (input's hit tests, the
+    // gamepad, lazy images) only ever sees it laid out, and the frame is
+    // the one composing it in one step would give.
+    if s.making > MAKE_FINISH {
+        if s.making == MAKE_LAYOUT {
+            layout_frame(s);
+        } else {
+            build_frame(s);
+        }
+        return StepReturn::Burst;
+    }
     // Each phase keeps its own frame (`inline(never)`): the step's stack is
     // the deepest phase's, not every phase's locals at once. A file read
     // (the document, a pack) goes on through the filesystem's providers on
@@ -3179,15 +3247,11 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     match s.making {
         MAKE_PAINT => paint_frame(s),
         MAKE_FINISH => finish_frame(s),
-        _ if !s.in_frame && s.dirty => begin_frame(s),
+        _ if !s.in_frame && s.dirty && s.sink != SINK_NONE => begin_frame(s),
         _ => {}
     }
     s.tick = false;
     sync_gamepad(s);
-    // Nowhere to send it: the frame is dropped.
-    if s.in_frame && s.draw.is_null() && (s.pixels_out < 0 || !ACTIVE.rasterises) {
-        s.in_frame = false;
-    }
     // Re-step within the tick while the frame moves: each step is one
     // band's work at most. When the sink pushes back, yield.
     // `advance_frame` may finish the frame, so `in_frame` is read again.
