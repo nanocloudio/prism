@@ -56,9 +56,9 @@ use fluxor_sdk::crypto::sha256::Sha256;
 /// Resources an encoder can hold at once; a stream holds at most its
 /// consumer's `max_resources` (`draw_raster` and `st7701s` take 16).
 pub const MAX_RES: usize = 64;
-/// Strike subsets an encoder holds at once (each a set of glyphs).
-const MAX_SETS: usize = 8;
-const NO_SET: u8 = 0xFF;
+/// Words the strike subsets an encoder holds at once share: each subset
+/// takes a bit for every glyph its strike has.
+const SETS: usize = 1024;
 /// Pictures one frame draws as paths.
 const MAX_PATH_PICS: usize = 32;
 
@@ -110,9 +110,10 @@ struct Res {
     /// Dropped: free after this frame's COMMIT.
     dropping: bool,
     /// A defined strike: the positions of the font's strike it holds, in
-    /// order (its own positions are their ranks; `sets[set]`), or all of
-    /// it (`whole`).
-    set: u8,
+    /// order (its own positions are their ranks; the `words` of `sets`
+    /// from `set`), or all of it (`whole`).
+    set: u16,
+    words: u8,
     whole: bool,
     /// A strike subset placed this frame, to be defined.
     pending: bool,
@@ -123,10 +124,17 @@ const FREE: Res = Res {
     bytes: 0,
     used: false,
     dropping: false,
-    set: NO_SET,
+    set: 0,
+    words: 0,
     whole: false,
     pending: false,
 };
+
+/// The operations the encoder sends: every one but filter groups, filter
+/// areas, arc bands and borders drawn side by side. What writes and reads
+/// its streams is compiled for these alone.
+pub const OPS: u64 =
+    vd::OPS_ALL & !(vd::OP_FILTER | vd::OP_FILTER_AREA | vd::OP_ARC_BAND | vd::OP_BORDER_SIDES);
 
 /// Bytes written so far into `buf`; `over` once one did not fit (the
 /// stream is then not to be sent).
@@ -164,7 +172,7 @@ impl<'a> Out<'a> {
             self.over = true;
             return;
         };
-        match vd::write(rest, r) {
+        match vd::write_for::<OPS>(rest, r) {
             Some(n) => self.len += n,
             None => self.over = true,
         }
@@ -213,7 +221,7 @@ pub struct Encoder {
     extent: (u16, u16),
     open: bool,
     res: Arr<Res, MAX_RES>,
-    sets: Arr<Set, MAX_SETS>,
+    sets: Arr<u32, SETS>,
     /// The pictures this frame draws as paths (the rest as pixmaps).
     path_pics: Arr<u16, MAX_PATH_PICS>,
     npath_pics: usize,
@@ -287,7 +295,7 @@ impl Encoder {
             extent: (0, 0),
             open: false,
             res: Arr([FREE; MAX_RES]),
-            sets: Arr([Arr([0; SET_WORDS]); MAX_SETS]),
+            sets: Arr([0; SETS]),
             path_pics: Arr([0; MAX_PATH_PICS]),
             npath_pics: 0,
             digests: [[0; 32]; MAX_FACES],
@@ -432,7 +440,11 @@ impl Encoder {
         if !self.resources(out, list, images, pics, packs) {
             self.restarts += 1;
             self.start(out, w, h);
-            self.resources(out, list, images, pics, packs);
+            if !self.resources(out, list, images, pics, packs) {
+                // More than a whole stream holds: not to be sent.
+                out.over = true;
+                return;
+            }
         }
         let revision = self.revision;
         self.revision = self.revision.wrapping_add(1);
@@ -658,8 +670,16 @@ impl Encoder {
                 if pictured(&pack) {
                     return Some((Key::Strike(face, ppem), 0));
                 }
-                let bytes = strike_exact(pack.strike_bytes(ppem)?, pack.format)?;
-                Some((Key::Strike(face, ppem), bytes.len() as u32))
+                // No size: a subset's is worked out where it is made, and a
+                // held strike counts nothing against the limit. One the
+                // stream does not have yet is read through, so that a
+                // damaged strike is refused; one it has was read then.
+                let k = Key::Strike(face, ppem);
+                let bytes = pack.strike_bytes(ppem)?;
+                if self.find(k).is_none() {
+                    strike_exact(bytes, pack.format)?;
+                }
+                Some((k, 0))
             }
             Op::Image { key, .. } => {
                 let img = images.get(key)?;
@@ -697,6 +717,29 @@ impl Encoder {
     /// Bytes live, pending definitions included.
     fn live(&self) -> u64 {
         self.res.iter().map(|r| r.bytes as u64).sum()
+    }
+
+    /// The glyphs resource `r` holds of its strike.
+    fn set(&self, r: &Res) -> &[u32] {
+        at(
+            &self.sets[..],
+            r.set as usize..r.set as usize + r.words as usize,
+        )
+    }
+
+    /// Where `words` of `sets` that no resource's subset takes start:
+    /// at the first of them, or where a subset ends.
+    fn free_set(&self, words: usize) -> Option<usize> {
+        let taken = || self.res.iter().filter(|r| r.words != 0);
+        let free = |from: usize| {
+            from + words <= SETS
+                && taken().all(|r| {
+                    from + words <= r.set as usize || r.set as usize + r.words as usize <= from
+                })
+        };
+        core::iter::once(0)
+            .chain(taken().map(|r| r.set as usize + r.words as usize))
+            .find(|&from| free(from))
     }
 
     /// Mark, drop and define this frame's resources. False when they do not
@@ -787,7 +830,8 @@ impl Encoder {
             let live = self.find(k);
             if let Some(i) = live {
                 let r = self.res[i];
-                let held = |w: usize| self.sets.get(r.set as usize).map_or(0, |s| s[w]);
+                let set = self.set(&r);
+                let held = |w: usize| set.get(w).copied().unwrap_or(0);
                 if r.whole || (0..SET_WORDS).all(|w| need[w] & !held(w) == 0) {
                     self.res[i].used = true;
                     continue;
@@ -799,24 +843,17 @@ impl Encoder {
                 out.put(&vd::Record::ResDrop { id: i as u16 });
             }
             // A set for the subset: one no resource holds.
-            let set = if whole {
-                NO_SET
-            } else {
-                let Some(s) = (0..MAX_SETS).find(|&s| {
-                    !self
-                        .res
-                        .iter()
-                        .any(|r| r.key != Key::Free && r.set == s as u8)
-                }) else {
-                    return false;
-                };
-                self.sets[s] = need;
-                s as u8
+            let words = if whole { 0 } else { strike.len().div_ceil(32) };
+            let Some(set) = self.free_set(words) else {
+                return false;
             };
+            for (d, v) in self.sets[set..set + words].iter_mut().zip(need.iter()) {
+                *d = *v;
+            }
             let size = if whole {
                 bytes.len() as u32
             } else {
-                subset_len(bytes, pack.format, &need)
+                subset_len(bytes, pack.format, &need[..])
             };
             let Some(id) = self.free_id() else {
                 return false;
@@ -829,7 +866,8 @@ impl Encoder {
                 bytes: size,
                 used: true,
                 dropping: false,
-                set,
+                set: set as u16,
+                words: words as u8,
                 whole,
                 pending: true,
             };
@@ -936,9 +974,9 @@ impl Encoder {
                     return;
                 }
                 // The subset, written twice: for its digest, then as data.
-                let set = self.sets[r.set as usize % MAX_SETS];
+                let set = self.set(&r);
                 let mut sha = Sha256::new();
-                subset_bytes(bytes, format, &set, |b| sha.update(b));
+                subset_bytes(bytes, format, set, |b| sha.update(b));
                 out.put(&vd::Record::ResDef(vd::ResDef {
                     id,
                     kind: vd::RES_GLYPH_STRIKE,
@@ -949,7 +987,7 @@ impl Encoder {
                     height: 0,
                 }));
                 let mut c = Chunker::new(id, self.chunk());
-                subset_bytes(bytes, format, &set, |b| c.push(out, b));
+                subset_bytes(bytes, format, set, |b| c.push(out, b));
                 c.finish(out);
             }
             Key::Image(key, ..) => {
@@ -1600,7 +1638,7 @@ impl Encoder {
                     };
                     // In a subset, a glyph's index is its rank in the set.
                     let pos = if subset {
-                        match rank(&self.sets[r.set as usize % MAX_SETS], pos) {
+                        match rank(self.set(r), pos) {
                             Some(i) => i,
                             None => continue,
                         }
@@ -1748,13 +1786,14 @@ fn strike_exact(b: &[u8], format: u8) -> Option<&[u8]> {
 const STRIKE_ENTRY: usize = 12;
 
 /// Position `pos`'s index among the set's members, if it is one.
-fn rank(set: &Set, pos: usize) -> Option<usize> {
+fn rank(set: &[u32], pos: usize) -> Option<usize> {
     let (w, b) = (pos / 32, pos % 32);
-    if w >= SET_WORDS || set[w] & (1 << b) == 0 {
+    let v = *set.get(w)?;
+    if v & (1 << b) == 0 {
         return None;
     }
-    let below: u32 = set[..w].iter().map(|v| v.count_ones()).sum();
-    Some(below as usize + (set[w] & ((1u32 << b) - 1)).count_ones() as usize)
+    let below: u32 = at(set, ..w).iter().map(|v| v.count_ones()).sum();
+    Some(below as usize + (v & ((1u32 << b) - 1)).count_ones() as usize)
 }
 
 /// A strike's tables: its glyph count, where its entries start, and where
@@ -1781,12 +1820,13 @@ fn entry(b: &[u8], tables: usize, format: u8, pos: usize) -> (u16, u16, usize, u
 }
 
 /// The members of `set` below `count`, in order.
-fn members(set: &Set, count: usize) -> impl Iterator<Item = usize> + '_ {
-    (0..count.min(SET_BITS)).filter(move |&p| set[p / 32] & (1 << (p % 32)) != 0)
+fn members(set: &[u32], count: usize) -> impl Iterator<Item = usize> + '_ {
+    (0..count.min(SET_BITS))
+        .filter(move |&p| set.get(p / 32).is_some_and(|w| w & (1 << (p % 32)) != 0))
 }
 
 /// Bytes of the strike `b` cut to the glyphs in `set`.
-fn subset_len(b: &[u8], format: u8, set: &Set) -> u32 {
+fn subset_len(b: &[u8], format: u8, set: &[u32]) -> u32 {
     let Some((count, tables, _)) = strike_tables(b) else {
         return 0;
     };
@@ -1800,7 +1840,7 @@ fn subset_len(b: &[u8], format: u8, set: &Set) -> u32 {
 /// The strike `b` cut to the glyphs in `set`, handed to `f` a piece at a
 /// time: the same layout, its tables holding only those glyphs, in order,
 /// and its bitmaps one after another.
-fn subset_bytes(b: &[u8], format: u8, set: &Set, mut f: impl FnMut(&[u8])) {
+fn subset_bytes(b: &[u8], format: u8, set: &[u32], mut f: impl FnMut(&[u8])) {
     let Some((count, tables, bits)) = strike_tables(b) else {
         return;
     };

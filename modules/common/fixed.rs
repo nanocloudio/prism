@@ -173,3 +173,13 @@ pub fn out_of_range() -> ! {
     // panics, always.
     unsafe { core::hint::unreachable_unchecked() }
 }
+
+/// `n / d`, or none for a `d` of 0: in 32 bits where both fit, as most do.
+/// A 64-bit division is a slow library call on a processor without one.
+#[inline(never)]
+pub fn quot(n: i64, d: i64) -> Option<i64> {
+    match (i32::try_from(n), i32::try_from(d)) {
+        (Ok(n), Ok(d)) if d > 0 => Some((n / d) as i64),
+        _ => n.checked_div(d),
+    }
+}

@@ -3013,15 +3013,11 @@ fn read_video(s: &mut Session) {
         let len = h.w as usize * h.h as usize * 2;
         let mut row = [0u8; images::MAX_SIDE * 2];
         while s.video_fill < len {
-            // A row at a time, placed at the region's position.
+            // A row at a time, placed at the region's position; one wider
+            // than is held, which is passed over, in parts.
             let in_row = s.video_fill % (h.w as usize * 2);
-            let n = unsafe {
-                (sys.channel_read)(
-                    ch,
-                    row.as_mut_ptr(),
-                    (h.w as usize * 2 - in_row).min(len - s.video_fill),
-                )
-            };
+            let want = (h.w as usize * 2 - in_row).min(row.len());
+            let n = unsafe { (sys.channel_read)(ch, row.as_mut_ptr(), want) };
             if n <= 0 {
                 return;
             }

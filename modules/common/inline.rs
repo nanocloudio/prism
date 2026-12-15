@@ -221,12 +221,12 @@ impl Default for Text {
 fn scale(units: i32, size: i32, upem: u16) -> i32 {
     let n = units as i64 * size as i64;
     let d = upem.max(1) as i64;
-    let v = if n >= 0 {
-        (2 * n + d) / (2 * d)
+    let v = fixed::quot(2 * n.abs() + d, 2 * d).unwrap_or(0) as i32;
+    if n >= 0 {
+        v
     } else {
-        -((-2 * n + d) / (2 * d))
-    };
-    v as i32
+        -v
+    }
 }
 
 /// Rounded to a whole pixel, in fx (a mask floors as `floor_div` does).
@@ -2545,7 +2545,7 @@ impl Tree {
                             }
                         }
                         if x.border != [0; 4] {
-                            let mut sides = x;
+                            let mut sides = *x;
                             if !open {
                                 sides.border[3] = 0;
                             }
@@ -2959,7 +2959,7 @@ impl Tree {
         if n.kind != Kind::Image {
             let fit = self.fit_w(wk, a, w.saturating_sub(x.margin[1] + x.margin[3]));
             return (
-                cross_place(Align::Start, &x, ew, fit, 0, 0, 0, 0, false).1,
+                cross_place(Align::Start, x, ew, fit, 0, 0, 0, 0, false).1,
                 0,
             );
         }
@@ -3074,7 +3074,7 @@ impl Tree {
                     }
                     let (y, ih) = cross_place(
                         item.align,
-                        &x,
+                        x,
                         bh,
                         one.nat.get(),
                         band as i32,
@@ -3100,7 +3100,7 @@ impl Tree {
                     } else {
                         spread(n.justify, room, 0, ends)
                     } as i32;
-                    let iw = cross_place(item.align, &x, bw, item.nat_w, 0, cw, m[3], m[1], true).1;
+                    let iw = cross_place(item.align, x, bw, item.nat_w, 0, cw, m[3], m[1], true).1;
                     let y = if rev {
                         ch - m[2] - lead - main
                     } else {

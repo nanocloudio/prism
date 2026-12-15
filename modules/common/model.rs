@@ -384,7 +384,9 @@ impl Model {
                 self.overflowed = true;
             }
             let n = n.min(MAX_ITEMS);
-            for item in &mut self.items[l][self.counts[l] as usize..n] {
+            // Those a longer list gains are empty.
+            let held = (self.counts[l] as usize).min(n);
+            for item in &mut self.items[l][held..n] {
                 *item = Arr([Text::EMPTY; MAX_FIELDS]);
             }
             self.counts[l] = n as u16;

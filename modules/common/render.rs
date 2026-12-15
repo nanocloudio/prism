@@ -43,12 +43,9 @@ pub const MAX_ROWS: usize = 32;
 /// What this renderer draws, as `draw_raster`'s default build does: every
 /// operation, groups, masks and clip paths in buffers of the band.
 const LIMITS: vd::Limits = vd::Limits {
-    // The operations Prism's encoder sends: every one but filter groups,
-    // filter areas, arc bands and borders drawn side by side, which it does
-    // not emit (a painter admitting `filter` needs filter buffers this
-    // renderer does not lend).
-    ops: vd::OPS_ALL
-        & !(vd::OP_FILTER | vd::OP_FILTER_AREA | vd::OP_ARC_BAND | vd::OP_BORDER_SIDES),
+    // What Prism's encoder sends (a painter admitting `filter` needs
+    // filter buffers this renderer does not lend).
+    ops: enc::OPS,
     pixmap_formats: (1 << vd::PIXMAP_RGBA8) | (1 << vd::PIXMAP_RGB565),
     // Every glyph format: colour faces as bitmaps (`rgba8`) and as
     // pictures, which this renderer draws at any ratio.
@@ -75,10 +72,11 @@ const LIMITS: vd::Limits = vd::Limits {
     filter_reach: 0,
     filter_results: 0,
 };
+/// The reader's and the painter's operations: only these are compiled into
+/// the session.
+const OPS: u64 = LIMITS.ops;
 /// SAVE levels kept (groups push past `DEPTH`), and the paint slots and
 /// the group, mask and clip-path buffers of the widest band.
-/// The painter's operations: only these are compiled into the session.
-const OPS: u64 = LIMITS.ops;
 const LEVELS: usize = fr::Painter::stack_levels(&LIMITS);
 const PAINTS: usize = fr::Painter::paint_bytes(&LIMITS);
 const LAYERS: usize = fr::Painter::layer_bytes(&LIMITS, MAX_WIDTH as u16, MAX_ROWS as u16);
@@ -98,7 +96,7 @@ pub struct Renderer {
     layers: [u8; LAYERS],
     masks: [u8; MASKS],
     clip_masks: [u8; CLIP_PATHS],
-    ingest: Option<fr::Ingest<'static>>,
+    ingest: Option<fr::Ingest<'static, OPS>>,
     painter: Option<fr::Painter<'static, OPS>>,
     carry: [u8; RECORD * 2],
     frame_a: [u8; FRAME],
@@ -179,7 +177,8 @@ impl Renderer {
         let limits = LIMITS;
         // The tables live in the block: the rasteriser borrows them
         // through `me` for the block's life.
-        let sequence = vd::Sequence::new(limits, &mut (*me).resources, &mut (*me).saves);
+        let sequence =
+            vd::Sequence::<OPS>::with_ops(limits, &mut (*me).resources, &mut (*me).saves);
         let held: &mut [fr::Held<'static>; 2 + MAX_FACES] = &mut (*me).held;
         let store = fr::Store::new(
             &mut (*me).slots,
@@ -266,16 +265,15 @@ impl Renderer {
                         self.ready = true;
                         return Ok(());
                     }
-                    fr::Event::Faulted { .. } => {
-                        self.faults += 1;
-                        self.enc.reset();
-                        return Err(Refused::Faulted);
-                    }
+                    // The rest is read past, so the next stream starts
+                    // where the reader looks for one.
+                    fr::Event::Faulted { .. } => self.faults += 1,
                     _ => {}
                 }
             }
             if n == 0 && at >= len {
-                // The stream ended before its frame committed.
+                // The stream ended before its frame committed, or a record
+                // of it was refused.
                 self.enc.reset();
                 return Err(Refused::Faulted);
             }

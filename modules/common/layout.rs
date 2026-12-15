@@ -48,6 +48,7 @@ use super::document::{
     BR_NONE, BR_ROUND, CPB_CONTENT, CPB_MARGIN, CPB_PADDING, GK_IMAGE, GK_LUMINANCE, SZ_AUTO,
     SZ_PCT, SZ_PX,
 };
+use super::draw::fixed::quot;
 use super::draw::{dev, snap, Arr, DrawList, Op, Rect, Rgba, FX, FX_LAYER, FX_SAVE, SIDE_ALL};
 #[cfg(not(feature = "panel"))]
 use super::draw::{FX_MASK, FX_MASK_LUM};
@@ -1435,7 +1436,7 @@ impl Tree {
     }
 
     /// Node `id`'s edges and limits.
-    pub fn ext(&self, id: u16) -> Ext {
+    pub fn ext(&self, id: u16) -> &Ext {
         self.ext_of(id as usize)
     }
 
@@ -1485,10 +1486,10 @@ impl Tree {
     /// Node `i`'s edges and limits; none when it has none. Out of line:
     /// one copy rather than one per caller.
     #[inline(never)]
-    fn ext_of(&self, i: usize) -> Ext {
+    fn ext_of(&self, i: usize) -> &Ext {
         match self.nodes.get(i).map(|n| n.ext) {
-            Some(e) if e != NO_EXT => self.exts[e as usize],
-            _ => Ext::NONE,
+            Some(e) if e != NO_EXT => &self.exts[e as usize],
+            _ => &Ext::NONE,
         }
     }
 
@@ -3556,7 +3557,7 @@ impl Tree {
                 let m = x.margin;
                 let (bw, _) = self.box_extra(ci);
                 let fit = self.fit_w(wk, ci, cross - m[3] - m[1]);
-                let (_, w) = cross_place(ch.align, &x, bw, fit, cross0, cross, m[3], m[1], true);
+                let (_, w) = cross_place(ch.align, x, bw, fit, cross0, cross, m[3], m[1], true);
                 nat = self.hfw(wk, ci, w);
             }
             let (b, l, h) = self.flex_base(wk, ci, vert, main, def, nat);
@@ -3632,16 +3633,21 @@ impl Tree {
                 }
                 let free = main - used;
                 // Cumulative shares, so rounding never leaves a seam.
-                let mut cum = 0i64;
+                let (mut cum, mut before) = (0i64, 0i64);
                 let mut violation = 0i64;
                 for t in line {
                     if t.frozen.get() != 0 {
                         continue;
                     }
-                    let upto = |cum: i64| (free * cum).checked_div(weight).unwrap_or(0);
-                    let before = upto(cum);
                     cum += weigh(t);
-                    let raw = (t.base.get() as i64 + upto(cum) - before).max(t.pad.get() as i64);
+                    // The last takes what is left of it.
+                    let upto = if cum == weight && weight != 0 {
+                        free
+                    } else {
+                        quot(free * cum, weight).unwrap_or(0)
+                    };
+                    let raw = (t.base.get() as i64 + upto - before).max(t.pad.get() as i64);
+                    before = upto;
                     let v = raw.min(t.hi.get() as i64).max(t.lo.get() as i64);
                     violation += v - raw;
                     t.held.set((v > raw) as i8 - (v < raw) as i8);
@@ -3743,17 +3749,17 @@ impl Tree {
                 // space there is (CSS flexbox 9.4 step 11).
                 // A picture: the width its ratio gives its height (step 7).
                 let n = &self.nodes[idx];
-                let ratio = (target as i64 * n.nat_w as i64).checked_div(n.nat_h as i64);
-                let nat =
-                    if let (true, Some(w)) = (vert && n.kind == Kind::Image && n.picture, ratio) {
-                        w as i32
-                    } else if vert {
-                        self.fit_w(wk, idx, cross.saturating_sub(cs + ce))
-                    } else {
-                        self.hfw(wk, idx, target)
-                    };
+                let picture = vert && n.kind == Kind::Image && n.picture;
+                let ratio = || quot(target as i64 * n.nat_w as i64, n.nat_h as i64);
+                let nat = if let Some(w) = picture.then(ratio).flatten() {
+                    w as i32
+                } else if vert {
+                    self.fit_w(wk, idx, cross.saturating_sub(cs + ce))
+                } else {
+                    self.hfw(wk, idx, target)
+                };
                 it.nat.set(nat);
-                let (_, c) = cross_place(Align::Start, &x, be, nat, 0, cross, cs, ce, def);
+                let (_, c) = cross_place(Align::Start, x, be, nat, 0, cross, cs, ce, def);
                 most = most.max(c + cs + ce);
                 if !vert && self.nodes[idx].align == Align::Baseline {
                     let base = cs + self.first_base(wk, idx, target, c);
@@ -3854,12 +3860,12 @@ impl Tree {
                 let (idx, target, nat) = (id.get() as usize, target.get(), nat.get());
                 let ch = self.nodes[idx];
                 let x = self.ext_of(idx);
-                let m = x.margin;
+                let (m, auto) = (x.margin, x.margin_auto);
                 // Auto margins across align the item, unstretched: both
                 // centre it, one pushes it to the other side (CSS flexbox
                 // 8.1).
                 let (cs_bit, ce_bit) = if vert { (8u8, 2u8) } else { (1u8, 4u8) };
-                let align = match (x.margin_auto & cs_bit != 0, x.margin_auto & ce_bit != 0) {
+                let align = match (auto & cs_bit != 0, auto & ce_bit != 0) {
                     (true, true) => Align::Center,
                     (true, false) => Align::End,
                     (false, true) => Align::Start,
@@ -3884,7 +3890,7 @@ impl Tree {
                     nat
                 };
                 let (mut off, csize) =
-                    cross_place(align, &x, be_cross, fit, band as i32, line, cs, ce, def);
+                    cross_place(align, x, be_cross, fit, band as i32, line, cs, ce, def);
                 // Lines stacked from the cross end start there: an item
                 // not stretched to its line's size sits at its end.
                 if align == Align::Stretch && parent.flow & FLOW_WRAP_REVERSE != 0 {
@@ -3895,11 +3901,11 @@ impl Tree {
                 }
                 // Auto margins across an item past its line are zero at the
                 // start side, the other takes the rest (CSS Flexbox §9.6).
-                if x.margin_auto & (cs_bit | ce_bit) != 0 && csize > line - cs - ce {
+                if auto & (cs_bit | ce_bit) != 0 && csize > line - cs - ce {
                     off = band as i32 + cs;
                 }
                 pos += ms as i64;
-                if x.margin_auto & sb != 0 {
+                if auto & sb != 0 {
                     pos += share;
                 }
                 lead = spread(parent.justify, room, k - a, b - a);
@@ -3927,7 +3933,7 @@ impl Tree {
                 };
                 self.set_child(idx, rect, clip);
                 pos += ext + me as i64 + gap;
-                if x.margin_auto & eb != 0 {
+                if auto & eb != 0 {
                     pos += share;
                 }
             }
@@ -3985,7 +3991,7 @@ impl Tree {
                 let b = self.box_extra(idx).1;
                 (b, (n.nat_h, content.y, content.h, x.margin[0], x.margin[2]))
             };
-            let (x0, wd) = cross_place(n.align, &x, be, nat, c0, clen, cs, ce, definite);
+            let (x0, wd) = cross_place(n.align, x, be, nat, c0, clen, cs, ce, definite);
             let at = main0 + k * pitch + m[ms];
             let rect = if vert {
                 Rect {
@@ -4115,7 +4121,7 @@ impl Tree {
                         cw - m[1] - m[3]
                     } else {
                         let fit = self.fit_w(wk, ci, cw - m[3] - m[1]);
-                        cross_place(ch.align, &x, bw, fit, 0, cw, m[3], m[1], true).1
+                        cross_place(ch.align, x, bw, fit, 0, cw, m[3], m[1], true).1
                     };
                     let hh = if stack {
                         self.hfw(wk, ci, width)
@@ -4177,9 +4183,10 @@ impl Tree {
             .unwrap_or(n.nat_h)
             .min(tall(x.max_cross).unwrap_or(i32::MAX))
             .max(tall(x.min_cross).unwrap_or(0));
-        (h as i64 * n.nat_w as i64)
-            .checked_div(n.nat_h as i64)
-            .map_or(n.nat_w, |w| w as i32)
+        if h == n.nat_h {
+            return n.nat_w;
+        }
+        quot(h as i64 * n.nat_w as i64, n.nat_h as i64).map_or(n.nat_w, |w| w as i32)
     }
 
     /// Node `i`'s min-content width (border box), from its children's
@@ -4383,7 +4390,7 @@ impl Tree {
                 }
                 #[cfg(not(feature = "panel"))]
                 if x.mask != 0 {
-                    self.paint_mask(list, i, &x, clip, k);
+                    self.paint_mask(list, i, x, clip, k);
                     opened += 1;
                 }
                 if x.xf != 0 {
@@ -4410,13 +4417,9 @@ impl Tree {
                 continue;
             }
             let clip = n.clip_rect.scaled(k).snapped();
-            let x = if n.ext == NO_EXT {
-                Ext::NONE
-            } else {
-                self.exts[n.ext as usize]
-            };
+            let x = self.ext_of(i);
             if x.sh != 0 {
-                self.paint_shadows(list, i, &x, clip, k, false);
+                self.paint_shadows(list, i, x, clip, k, false);
             }
             let one_colour = x.border_color.iter().all(|&c| c == x.border_color[0]);
             // A gradient is on a box without rounded corners (the compiler
@@ -4432,15 +4435,15 @@ impl Tree {
                     // The background, the inset shadows, then the border.
                     let bare = Ext {
                         border: [0; 4],
-                        ..x
+                        ..*x
                     };
                     paint_rounded(list, n, &bare, clip, k);
-                    self.paint_shadows(list, i, &x, clip, k, true);
+                    self.paint_shadows(list, i, x, clip, k, true);
                     let mut edge = *n;
                     edge.bg = Rgba::NONE;
-                    paint_rounded(list, &edge, &x, clip, k);
+                    paint_rounded(list, &edge, x, clip, k);
                 } else {
-                    paint_rounded(list, n, &x, clip, k);
+                    paint_rounded(list, n, x, clip, k);
                 }
             } else {
                 // An opaque gradient hides the colour under it (which a
@@ -4462,7 +4465,7 @@ impl Tree {
                 #[cfg(feature = "panel")]
                 let cut = 0;
                 if n.bg.3 != 0 && !hidden {
-                    let r = bg_box(n.rect, &x, cut).scaled(k).snapped().intersect(clip);
+                    let r = bg_box(n.rect, x, cut).scaled(k).snapped().intersect(clip);
                     if !r.is_empty() {
                         list.push(Op::FillRect(r, n.bg));
                     }
@@ -4473,27 +4476,27 @@ impl Tree {
                     #[cfg(not(feature = "panel"))]
                     if let Some(g) = layer {
                         let vp = self.vp;
-                        paint_layer(list, &g, (n.rect, vp), &x, area, k, (n.pixelated, n.fg));
+                        paint_layer(list, &g, (n.rect, vp), x, area, k, (n.pixelated, n.fg));
                     } else {
-                        paint_gradient(list, g, n.rect, &x, area, k);
+                        paint_gradient(list, g, n.rect, x, area, k);
                     }
                     #[cfg(feature = "panel")]
-                    paint_gradient(list, g, n.rect, &x, area, k);
+                    paint_gradient(list, g, n.rect, x, area, k);
                 }
                 if inset {
-                    self.paint_shadows(list, i, &x, clip, k, true);
+                    self.paint_shadows(list, i, x, clip, k, true);
                 }
                 if rings {
                     let mut edge = *n;
                     edge.bg = Rgba::NONE;
-                    paint_rounded(list, &edge, &x, clip, k);
+                    paint_rounded(list, &edge, x, clip, k);
                 } else if x.dash != 0 && x.dash != super::document::BORDER_RELIEF {
                     let o = n.rect.scaled(k).snapped();
                     let i = n.rect.inset4(x.border).scaled(k).snapped();
                     let dotted = x.dash == super::document::DASH_DOTTED;
                     super::draw::dashed_border(list, o, i, dotted, x.border_color[0], clip);
                 } else if x.border != [0; 4] {
-                    paint_border(list, n.rect, &x, clip, k);
+                    paint_border(list, n.rect, x, clip, k);
                 }
             }
             if n.kind == Kind::Image && n.picture && n.image & RASTER != 0 {

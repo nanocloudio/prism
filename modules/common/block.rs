@@ -595,7 +595,7 @@ impl Tree {
                 } else {
                     0
                 };
-                let mut cw = cross_place(Align::Start, &x, bw, fit, 0, w, 0, 0, true).1;
+                let mut cw = cross_place(Align::Start, x, bw, fit, 0, w, 0, 0, true).1;
                 // No table is narrower than its columns' least widths.
                 if ch.kind == Kind::Table
                     && super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES)
@@ -658,7 +658,7 @@ impl Tree {
             let across = |s: i32, e: i32| {
                 let (ms, me) = (m[3] + s, m[1] + e);
                 let (mut off, mut cw) =
-                    cross_place(Align::Stretch, &x, bw, ch.nat_w, 0, w, ms, me, true);
+                    cross_place(Align::Stretch, x, bw, ch.nat_w, 0, w, ms, me, true);
                 // An image is not stretched: its width is a replaced box's
                 // (CSS 2.1 §10.3.2, `replaced`).
                 if ch.kind == Kind::Image && ch.nat_w > 0 {
@@ -675,7 +675,7 @@ impl Tree {
                     if x.cross.fixed().is_none() && !x.cross.is_pct() {
                         let room = w - ms - me - e[1] - e[3];
                         let fit = self.table_grid(wk, ci, Some(room), true).1 + e[1] + e[3];
-                        cw = cross_place(Align::Start, &x, bw, fit, 0, w, ms, me, true).1;
+                        cw = cross_place(Align::Start, x, bw, fit, 0, w, ms, me, true).1;
                     }
                     cw = cw.max(self.min_w(wk, ci));
                 }

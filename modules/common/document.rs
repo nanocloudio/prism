@@ -1572,10 +1572,20 @@ impl Style {
     /// Read the row at the start of `b`: its condition, its fields and its
     /// length; `None` when it runs past `b`.
     pub fn decode(b: &[u8]) -> Option<(u16, Style, usize)> {
+        let mut s = STYLE0;
+        s.read(b).map(|(cond, n)| (cond, s, n))
+    }
+
+    /// Read the row at the start of `b` into this one: its condition and
+    /// its length, or `None` when it runs past `b`. A field the row does not
+    /// set (`mask`, and each group's own bits) keeps what it held, so only
+    /// those it sets may be used. A style is most of a kilobyte and a row
+    /// sets little of it: a reader of many rows reads them into one.
+    pub fn read(&mut self, b: &[u8]) -> Option<(u16, usize)> {
+        let s = self;
         let mut r = Reader { b, n: 0, ok: true };
         let cond = r.u16();
         let m = r.u32();
-        let mut s = STYLE0;
         s.mask = m;
         if m & M_FLAGS != 0 {
             s.flags = r.u8();
@@ -1697,6 +1707,7 @@ impl Style {
         }
         if m & M_GRADIENT != 0 {
             let g = &mut s.grad_geo;
+            *g = GRAD0;
             g.kind = r.u8();
             g.a = r.u32() as i32;
             g.b = r.u32() as i32;
@@ -1719,6 +1730,7 @@ impl Style {
         }
         if m & M_CLIP_RECT != 0 {
             s.clip = r.u8();
+            s.clip_v = [0; 4];
             for k in 0..4 {
                 if s.clip & (1 << k) != 0 {
                     s.clip_v[k] = r.u32() as i32;
@@ -1784,11 +1796,7 @@ impl Style {
             r.n += r.u16() as usize;
             r.ok &= r.n <= b.len();
         }
-        if r.ok {
-            Some((cond, s, r.n))
-        } else {
-            None
-        }
+        r.ok.then_some((cond, r.n))
     }
 }
 
@@ -2288,10 +2296,10 @@ impl<'a> Doc<'a> {
             return Err(Invalid::Bounds);
         }
         // Every row the list names lies inside the rows.
+        let mut row = STYLE0;
         for i in 0..d.row_count {
             let off = u16_at(b, d.list + 2 * i) as usize;
-            if off > d.rows_len || Style::decode(&d.b[d.rows + off..d.rows + d.rows_len]).is_none()
-            {
+            if off > d.rows_len || row.read(&d.b[d.rows + off..d.rows + d.rows_len]).is_none() {
                 return Err(Invalid::Bounds);
             }
         }
@@ -2413,10 +2421,19 @@ impl<'a> Doc<'a> {
     /// Row `i` of the row list: its condition and fields (`parse` has
     /// checked that every row decodes).
     pub fn row(&self, i: usize) -> (u16, Style) {
+        let mut s = STYLE0;
+        (self.read_row(i, &mut s), s)
+    }
+
+    /// Row `i` read into `s` (`Style::read`): its condition.
+    pub fn read_row(&self, i: usize, s: &mut Style) -> u16 {
         let o = self.rows + u16_at(&self.b, self.list + 2 * i) as usize;
-        match Style::decode(&self.b[o..self.rows + self.rows_len]) {
-            Some((cond, s, _)) => (cond, s),
-            None => (0, STYLE0),
+        match s.read(&self.b[o..self.rows + self.rows_len]) {
+            Some((cond, _)) => cond,
+            None => {
+                s.mask = 0;
+                0
+            }
         }
     }
 

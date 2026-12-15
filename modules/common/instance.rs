@@ -13,7 +13,7 @@
 use super::anim::{self, Timeline};
 use super::document::*;
 use super::document::{u16_at, u32_at, Doc, NO};
-use super::draw::fixed::{at, at_mut};
+use super::draw::fixed::{at, at_mut, quot};
 use super::draw::{floor_rem, Arr, Rect, Rgba, FX};
 use super::fonts::{Fonts, MAX_FACES as FACES};
 use super::interact::{settle, Interaction};
@@ -297,7 +297,9 @@ fn walk(doc: &Doc, t: &mut Tree, base: &Env, windows: &Windows, tl: &mut Timelin
             *depth += 1;
         }
     };
-    let v = visit(doc, t, 0, NONE, base, windows, tl);
+    // The row being applied, one for all: a style is most of a kilobyte.
+    let mut row = STYLE0;
+    let v = visit(doc, t, 0, NONE, base, windows, (tl, &mut row));
     open(&mut stack, &mut depth, v, base);
     while depth > 0 {
         let top = stack[depth - 1];
@@ -314,7 +316,7 @@ fn walk(doc: &Doc, t: &mut Tree, base: &Env, windows: &Windows, tl: &mut Timelin
                 index: top.index,
                 ..*base
             };
-            let v = visit(doc, t, c, top.parent, &env, windows, tl);
+            let v = visit(doc, t, c, top.parent, &env, windows, (tl, &mut row));
             open(&mut stack, &mut depth, v, &env);
         } else if top.item < top.items {
             // A template's next item: its children again.
@@ -490,7 +492,7 @@ fn visit(
     parent: u16,
     env: &Env,
     windows: &Windows,
-    tl: &mut Timeline,
+    (tl, row): (&mut Timeline, &mut Style),
 ) -> Visit {
     let n = doc.node(i);
     if env.eval(doc, u16_at(n, N_SHOW)) == 0 {
@@ -559,7 +561,7 @@ fn visit(
     #[cfg(not(feature = "panel"))]
     let mut snap = SNAP0;
     for r in first..first + n[N_ROW_COUNT] as usize {
-        let (cond, row) = doc.row(r);
+        let cond = doc.read_row(r, row);
         if env.eval(doc, cond) == 0 {
             continue;
         }
@@ -567,9 +569,8 @@ fn visit(
             timed[nt] = r as u16;
             nt += 1;
         }
-        let mut row = row;
-        viewport_units(&mut row, env.width, env.height);
-        if apply(&mut out, &mut ext, &row) {
+        viewport_units(row, env.width, env.height);
+        if apply(&mut out, &mut ext, row) {
             return Visit::Done;
         }
         // `transform` is one property: a translation (`M_SHIFT`) replaces
@@ -652,13 +653,13 @@ fn visit(
         }
     }
     if let Some(r) = grad {
-        let (_, g) = doc.row(r);
-        ext.grad = t.gradient(g.grad_geo, at(&g.grad, ..g.grad_n as usize));
+        doc.read_row(r, row);
+        ext.grad = t.gradient(row.grad_geo, at(&row.grad, ..row.grad_n as usize));
     }
     #[cfg(not(feature = "panel"))]
     if let Some(r) = mask {
-        let (_, g) = doc.row(r);
-        ext.mask = t.gradient(g.grad_geo, at(&g.grad, ..g.grad_n as usize));
+        doc.read_row(r, row);
+        ext.mask = t.gradient(row.grad_geo, at(&row.grad, ..row.grad_n as usize));
     }
     ext.opacity = fx.opacity;
     if fx.nshadow != 0 {
@@ -801,6 +802,9 @@ fn visit(
 /// px layout viewport: the surface this instance is built for.
 fn viewport_units(s: &mut Style, w: i32, h: i32) {
     let wh = (w, h);
+    if s.mask & (M_MAIN | M_LIMITS | M_POS | M_PAD | M_MARGIN) == 0 {
+        return;
+    }
     vp_sz(&mut s.size, wh);
     vp_sz(&mut s.basis, wh);
     vp_sz(&mut s.cross, wh);
@@ -839,7 +843,8 @@ fn vp_sz(z: &mut Sz, (w, h): (i32, i32)) {
     // To the nearest 1/64, as the compiler reads a px length (`px_fx`):
     // truncated, 3vmax of a 480 px viewport fell 1/64 short of 14.4px.
     let x = side as i64 * FX as i64 * z.v as i64;
-    *z = Sz::px(((x + if x < 0 { -5_000 } else { 5_000 }) / 10_000) as i32);
+    let x = x + if x < 0 { -5_000 } else { 5_000 };
+    *z = Sz::px(quot(x, 10_000).unwrap_or(0) as i32);
 }
 
 fn size(s: Sz) -> Size {
