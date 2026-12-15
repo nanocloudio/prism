@@ -82,6 +82,8 @@ pub mod call;
 pub mod front_end;
 #[path = "../../common/render.rs"]
 pub mod render;
+#[path = "../../common/resource.rs"]
+pub mod resource;
 #[path = "../../common/shape.rs"]
 pub mod shape;
 #[path = "../../common/video_draw.rs"]
@@ -749,7 +751,13 @@ fn draw_file(s: &mut State, path: &[u8], k: usize, ev: Event) -> Outcome {
         put_detail(s, &[name, b": the compiler's image does not parse"]);
         return Outcome::Failed;
     };
-    if profile::admit(&ACTIVE, doc.profile(), doc.needs()).is_err() {
+    let by = profile::admits(&ACTIVE);
+    let admitted = profile::admit(&by, doc.profile(), doc.needs(), doc.capacities());
+    if let Err(profile::Refusal::Capacity(k, needs)) = admitted {
+        capacity_detail(s, name, k, (needs, by.holds[k]));
+        return Outcome::Bound;
+    }
+    if admitted.is_err() {
         put_detail(s, &[name, b": the session refuses the compiler's image"]);
         return Outcome::Failed;
     }
@@ -763,6 +771,7 @@ fn draw_file(s: &mut State, path: &[u8], k: usize, ev: Event) -> Outcome {
     let Ok(doc) = document::Doc::parse(&s.doc[..n]) else {
         return Outcome::Failed;
     };
+    fill_model(&mut s.model, &doc);
     let mut ui = interact::Interaction::default();
     s.tree.clear();
     // The whole document, unless its pages are drawn (`draw_pages`).
@@ -808,6 +817,11 @@ fn draw_file(s: &mut State, path: &[u8], k: usize, ev: Event) -> Outcome {
     } else {
         instance::compose(&doc, &mut s.tree, &s.model, cw, ch, &mut ui);
         s.tree.paint(&mut s.list, s.scale);
+        // The compiler's figures bound what the frame used.
+        if let Some((k, used, recorded)) = layout::used::over(&s.tree, &s.list, &doc, n) {
+            capacity_detail(s, name, k, (used, recorded));
+            return Outcome::Failed;
+        }
     }
     // A tree or list past its capacity drops what did not fit: refused,
     // never compared (the compiler's frame estimate counts no dashes,
@@ -870,6 +884,65 @@ fn draw_file(s: &mut State, path: &[u8], k: usize, ev: Event) -> Outcome {
 
 /// What is between and after a paged file's pages in its frame.
 const PAPER_GAP: draw::Rgba = draw::Rgba(128, 128, 128, 255);
+
+/// Give `model` as much as a document with templates can show: every list
+/// as long as its `data-max` allows, every field and bound text as long as
+/// the model holds, and every number 1. Other documents bind nothing a
+/// suite's page names.
+fn fill_model(model: &mut model::Model, doc: &document::Doc) {
+    use document::{u16_at, u32_at};
+    let kind = |i: usize| doc.node(i)[document::N_KIND];
+    if !(0..doc.node_count()).any(|i| kind(i) == document::K_EACH) {
+        return;
+    }
+    model.clear();
+    let word = [b'w', b'i', b'd', b'e', b' ', b'W', b'O', b' '];
+    let mut text = [0u8; model::VALUE_TEXT];
+    for (b, &c) in text.iter_mut().zip(word.iter().cycle()) {
+        *b = c;
+    }
+    for i in 0..doc.node_count() {
+        let n = doc.node(i);
+        if kind(i) == document::K_EACH {
+            let (list, max) = (
+                u32_at(n, document::N_LIST),
+                u16_at(n, document::N_MAX) as usize,
+            );
+            let held = max.min(model::MAX_ITEMS).max(model.count(list));
+            model.set_count(list, held);
+            for index in 0..held {
+                for field in 0..model::MAX_FIELDS {
+                    model.set_item(list, index, field, &text[..model::ITEM_TEXT]);
+                }
+            }
+        } else if n[document::N_TEXT_KIND] == document::T_MODEL {
+            model.set_text(u32_at(n, document::N_TEXT), &text);
+        }
+    }
+    let code = doc.exprs();
+    for at in 0..code.len() {
+        if code[at] == document::X_INT {
+            model.set_int(u32_at(code, at + 1), 1);
+        }
+    }
+    model.commit();
+}
+
+/// Why a case stops on capacity `k` (`profile::C_*`): it takes `of.0` where
+/// the session holds (`T`) or its image records (`F`) `of.1`.
+fn capacity_detail(s: &mut State, name: &[u8], k: usize, of: (u32, u32)) {
+    let mut b = [0u8; DETAIL];
+    let mut o = resource::Out::new(&mut b);
+    o.put(name);
+    o.put(b": it takes `");
+    o.put(profile::capacity_name(k));
+    o.put(b"` ");
+    resource::put_dec(&mut o, of.0 as u64);
+    o.put(b" of ");
+    resource::put_dec(&mut o, of.1 as u64);
+    let n = o.len;
+    put_detail(s, &[&b[..n]]);
+}
 
 /// A paged image's pages (the `page` suite), each laid out on its
 /// own in its page area, as a print reftest's are: left to right across

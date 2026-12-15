@@ -67,6 +67,8 @@ mod snap;
 pub use snap::{Anchors, Bindings, Intent, Snap, SNAP0};
 #[path = "table.rs"]
 mod table;
+#[path = "used.rs"]
+pub mod used;
 pub use inline::{Metrics, Text};
 // The line break rule and the UAX #14 it applies, for the UCD oracle
 // (`prism_ucd`).

@@ -37,7 +37,7 @@ strikethrough and autolinks, into the HTML the compiler takes.
 
 ## The document image
 
-The image is a flat, little-endian blob that begins with the magic `PDIA` and
+The image is a flat, little-endian blob that begins with the magic `PDIB` and
 is read in place. There is nothing to parse at run time, so on a
 microcontroller it can sit in flash and be used where it lies.
 

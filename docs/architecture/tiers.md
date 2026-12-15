@@ -54,13 +54,24 @@ than the profile has is refused, with the place in the source:
 page.html:6:1: error: the `panel` profile lacks `tables`: it lays out no tables
 ```
 
-The image then records the profile it was compiled for and the capabilities it
-needs.
+The image then records the capabilities it needs, how much of each capacity it
+needs with every template at its `data-max`, and the profile it was compiled
+for.
 
-**At run time.** A session admits an image when its own profile *contains* the
-image's: every capacity at least as large, every capability present, and
-sharpness at least as high. Otherwise it refuses the image and names what it
-lacks. The two shipped profiles are ordered by construction, and the build
+**At run time.** A session admits an image when it has every capability the
+image needs, holds as much of every capacity as the image records, and its own
+profile *contains* the image's: every capacity at least as large, every
+capability present, and sharpness at least as high. Otherwise it refuses the
+image and names the first thing it lacks, a capacity with both figures:
+
+```text
+[prism] the document needs `max_nodes` 412; this session holds 256
+```
+
+A few needs are known only as the document runs: how many items of a windowed
+list are in view, how many dashes a dashed line takes, and how many different
+images the application sends. The image records the least of these, and a frame
+that needs more than the session holds is logged as it is drawn. The two shipped profiles are ordered by construction, and the build
 asserts it:
 
 - an `interactive` session admits an image compiled for `panel`;

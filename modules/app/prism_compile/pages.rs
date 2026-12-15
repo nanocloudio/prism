@@ -1011,10 +1011,10 @@ impl C {
     pub(super) fn page_header(
         &self,
         order: &[u16],
-        h: &mut [u8; HEADER - H_PAGE],
+        h: &mut [u8; H_CAPACITIES - H_PAGE],
         sec: &mut [u8; PAGES_SECTION],
     ) -> usize {
-        *h = [0; HEADER - H_PAGE];
+        *h = [0; H_CAPACITIES - H_PAGE];
         if !self.paged {
             return 0;
         }

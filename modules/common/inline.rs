@@ -146,6 +146,11 @@ pub struct Text {
 pub const BIDI_MAX: usize = if MAX_SHAPED < 1024 { 64 } else { 512 };
 
 impl Text {
+    /// The entries it holds: items or glyphs, whichever are more.
+    pub fn held(&self) -> usize {
+        self.nitems.max(self.nglyphs)
+    }
+
     pub const fn new() -> Text {
         Text {
             faces: [None; MAX_FACES],

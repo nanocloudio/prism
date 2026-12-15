@@ -20,7 +20,11 @@
 use super::document::*;
 use super::media;
 use super::messages;
-use super::profile::{self, Profile};
+use super::profile::{
+    self, Profile, C_DEPTH, C_DOC_BYTES, C_EFFECTS, C_EXT, C_FACES, C_FLEX, C_FLOATS, C_FONTS,
+    C_GLYPHS, C_IMAGES, C_IMAGE_SIDE, C_ITEMS, C_ITEM_TEXT, C_MEDIA, C_NODES, C_OPS, C_SEGMENT,
+    C_SHAPED, C_SPLITS, C_STOPS, C_TEXT,
+};
 use fluxor_abi::contracts::video_draw as vd;
 
 pub const MEM: usize = 256 * 1024;
@@ -57,6 +61,26 @@ const FX: i32 = 64;
 /// capacity, the same in every profile); an item field brings at most the
 /// profile's `item_text`.
 const VALUE_TEXT: u32 = 64;
+/// What a windowed list needs more of for each item in view, which the
+/// surface decides (`H_OPEN`).
+const WINDOWED: u32 = 1 << C_NODES
+    | 1 << C_TEXT
+    | 1 << C_EXT
+    | 1 << C_SPLITS
+    | 1 << C_FLEX
+    | 1 << C_OPS
+    | 1 << C_GLYPHS
+    | 1 << C_EFFECTS
+    | 1 << C_ITEMS
+    | 1 << C_SHAPED
+    | 1 << C_IMAGES;
+const _: () = assert!(CAPACITIES == profile::CAPACITIES);
+
+/// Raise recorded capacity `k` to `v`.
+fn most(caps: &mut [u32; CAPACITIES], k: usize, v: u32) {
+    caps[k] = caps[k].max(v);
+}
+
 /// Whether a style row gives its node edges or limits (an `Ext` in the
 /// tree), as `instance.rs` applies it: a non-zero padding, margin or radius;
 /// any border or positioning; a limit other than `auto` (a zero minimum
@@ -72,6 +96,7 @@ fn row_ext(r: &Style) -> bool {
         || (m & M_GRADIENT != 0 && r.grad_n != 0)
         || (m & M_SHIFT != 0 && r.shift != [Sz::AUTO; 2])
         || (m & M_CLIP_RECT != 0 && r.clip != 0)
+        || m & (M_DECOR | M_EFFECT | M_TIME | M_SNAP | M_RAISE) != 0
         || (m & M_LIMITS != 0
             && ((lim & LIM_CROSS != 0 && set(r.cross))
                 || (lim & LIM_MIN_MAIN != 0 && set(r.min_main) && r.min_main != Sz::px(0))
@@ -884,7 +909,7 @@ pub struct C {
     pub profile: Profile,
     /// The capabilities the document needs (`profile::CAP_*`), recorded in
     /// the image (`H_NEEDS`).
-    pub needs: u16,
+    pub needs: u32,
     /// The draw consumer's operations (`ops` param, `video_draw::OP_*`;
     /// every one by default). What it lacks is lowered (pictures baked,
     /// `currentColor` resolved) or refused where it stands.
@@ -1256,7 +1281,7 @@ impl C {
     /// Refuse what needs capability `cap`, which the profile lacks,
     /// naming both: "the `panel` profile lacks `tables`: it lays out no
     /// tables".
-    fn lacks(&mut self, pos: u32, cap: u16, what: &[u8]) {
+    fn lacks(&mut self, pos: u32, cap: u32, what: &[u8]) {
         self.err(pos);
         self.dw(b"the `");
         let name = profile::name(&self.profile);
@@ -7757,7 +7782,7 @@ impl C {
             // A flex container lays out as many items as the profile holds
             // (`layout.rs` `flex_line`); the rest would not be drawn.
             if matches!(el.kind, K_ROW | K_COLUMN) {
-                let n = self.flex_items(e as u16);
+                let n = self.flex_items(e as u16, false);
                 if n as usize > self.profile.max_flex {
                     let cap = self.profile.max_flex;
                     self.over_profile(el.pos, msg!(b"items in one flex container"), n, cap);
@@ -11605,6 +11630,17 @@ impl C {
         }
         let (mut max_nodes, mut max_text, mut max_ext) = (0u32, 0u32, 0u32);
         let mut max_splits = 0u32;
+        // What the image records (`document::H_CAPACITIES`), and which of
+        // it is a floor (`H_OPEN`).
+        let mut caps = [0u32; CAPACITIES];
+        let mut open = 0u32;
+        // The subtrees open at a node, by their ends: how deep it is.
+        let mut above = fixed::Arr([0u16; 2 * MAX_DEPTH]);
+        let mut depth = 0;
+        // The matrices and origins `Tree::transform` holds apart, and the
+        // animated ones, each its own.
+        let mut mats = [([0i32; 10], [Sz::AUTO; 2]); MAX_GRADIENTS];
+        let (mut nmats, mut moving) = (0, 0u32);
         // For the draw-list bound, by pre-order position: each node's own
         // text bytes, its instances, its box's operations, its subtree's
         // end, whether it is a block of text, and a decorated run's
@@ -11618,6 +11654,9 @@ impl C {
         // more than one; `brs` counts them, `wraps` says which blocks wrap.
         let mut brs = [0u8; MAX_EL];
         let mut wraps = [false; MAX_EL];
+        // How many times more a node's text is drawn, its face emboldened
+        // by striking it again (`inline.rs` `Run`).
+        let mut struck = [0u8; MAX_EL];
         // The different gradients (`layout::Tree::gradient`).
         let mut grads = [(GRAD0, 0u8, [STOP0; MAX_STOPS]); MAX_GRADIENTS];
         let mut ngrads = 0;
@@ -11644,6 +11683,14 @@ impl C {
                 end += 1;
             }
             put16(&mut rec, N_END, end as u16);
+            while depth > 0 && above[depth - 1] as usize <= k {
+                depth -= 1;
+            }
+            if depth < 2 * MAX_DEPTH {
+                above[depth] = end as u16;
+                depth += 1;
+            }
+            most(&mut caps, C_DEPTH, depth as u32);
             if el.kind == K_EACH {
                 let list = self.attr(e, b"data-each");
                 let max = self.attr(e, b"data-max");
@@ -11667,7 +11714,12 @@ impl C {
                                 );
                             }
                             Some(v) if (1..=0xFFFF).contains(&v) => {
-                                put16(&mut rec, N_MAX, v as u16)
+                                put16(&mut rec, N_MAX, v as u16);
+                                if windowed {
+                                    open |= WINDOWED;
+                                } else {
+                                    most(&mut caps, C_ITEMS, v as u32);
+                                }
                             }
                             _ => self.error(m.pos, msg!(b"`data-max` is a count, 1 or more")),
                         }
@@ -11795,6 +11847,25 @@ impl C {
                 if el.kind == K_TEXT && in_flow && el.st_position == P_STATIC && decorated {
                     max_splits = max_splits.saturating_add(mult);
                 }
+                // A flex container's items, and the boxes a block places.
+                if matches!(el.kind, K_ROW | K_COLUMN | K_BLOCK) {
+                    let n = self.flex_items(e, el.kind == K_BLOCK);
+                    most(&mut caps, C_FLEX, n);
+                }
+                if rec[N_TEXT_KIND] == T_FIELD {
+                    caps[C_ITEM_TEXT] = text;
+                }
+                // An application image a template instance, or one.
+                if el.kind == K_IMAGE
+                    && !matches!(rec[N_SOURCE], IMG_PICTURE | IMG_RASTER)
+                    && u32_at(&rec, N_IMAGE) != 0
+                {
+                    let own = rec[N_FLAGS] & F_INDEXED_IMAGE != 0;
+                    caps[C_IMAGES] = caps[C_IMAGES].saturating_add(if own { mult } else { 1 });
+                    if caps[C_IMAGES] > self.profile.max_images as u32 {
+                        open |= 1 << C_IMAGES;
+                    }
+                }
                 let rows = fixed::at(&self.rows, r0..r0 + rn);
                 let rounded = rows
                     .iter()
@@ -11809,6 +11880,14 @@ impl C {
                     as u32;
                 own_text[k] = text;
                 brs[k] = el.is_br as u8;
+                let font = *fixed::at(&self.f.table[..], el.font_ix as usize);
+                if font.bold != 0 && font.bold & BOLD_PACKS == 0 {
+                    let most = (*fixed::at(&self.f.scales[..], ..self.f.nscales))
+                        .iter()
+                        .fold(8, |a, &s| a.max(s as i32));
+                    let ppem = (font.size / FX * most + 4) / 8;
+                    struck[k] = ((ppem + 24) / 48).clamp(1, 8) as u8;
+                }
                 // `pre` keeps a model's newlines: as wrapping, a line a byte.
                 let ws = self.eff_ws(e);
                 wraps[k] =
@@ -11840,6 +11919,7 @@ impl C {
                             );
                         }
                         let need = gradient_need(&r);
+                        most(&mut caps, C_STOPS, need);
                         if need > self.profile.gradient_stops as u32 {
                             self.over_profile(
                                 el.pos,
@@ -11916,6 +11996,46 @@ impl C {
                         }
                     }
                 }
+                let rows = fixed::at(&self.rows, r0..r0 + rn);
+                // The matrix and origin it shows: its own when animated, one
+                // for each way its conditions fall, or one shared with
+                // what shows the same.
+                if el.any_fx & EF_TRANSFORM != 0 {
+                    let (mut of, mut ways, mut timed) = (EFFECT0, 0, false);
+                    for r in rows {
+                        timed |= r.mask & M_TIME != 0;
+                        let set = r.fx.set & (EF_TRANSFORM | EF_ORIGIN);
+                        if r.mask & M_EFFECT == 0 || set == 0 {
+                            continue;
+                        }
+                        ways += r.cond.is_some() as u32;
+                        if set & EF_TRANSFORM != 0 {
+                            of.m = r.fx.m;
+                        }
+                        if set & EF_ORIGIN != 0 {
+                            of.origin = r.fx.origin;
+                        }
+                    }
+                    let of = (of.m, of.origin);
+                    if timed || ways != 0 {
+                        let ways = if timed { 31 } else { ways.min(31) };
+                        moving = moving.saturating_add(mult.min(1 << ways));
+                    } else if of.0 != EFFECT0.m && !(*fixed::at(&mats[..], ..nmats)).contains(&of) {
+                        if nmats < MAX_GRADIENTS {
+                            (*fixed::at_mut(&mut mats[..], nmats)) = of;
+                            nmats += 1;
+                        } else {
+                            moving = moving.saturating_add(1);
+                        }
+                    }
+                }
+                // Lines drawn a dash, a dot or a wave at a time.
+                if rows.iter().any(|r| {
+                    r.mask & M_BORDER != 0 && r.border_set >> 4 != 0
+                        || r.mask & M_DECOR != 0 && r.decor.dash != 0
+                }) {
+                    open |= 1 << C_OPS;
+                }
                 box_ops[k] = bg + 4 * border + (el.kind == K_IMAGE) as u32 + grad + fx;
                 ends[k] = end as u16;
                 kinds[k] = el.kind;
@@ -11985,7 +12105,11 @@ impl C {
         // Shaping: every character of a block of text, and each element in
         // it at its start and at its end (its margin, border and padding),
         // over the whole tree at once (`inline::MAX_SHAPED`).
+        let fits = |v: u64| v.min(u32::MAX as u64) as u32;
         let (mut ops, mut glyphs, mut shaped) = (4u64, 0u64, 0u64);
+        // What striking faces again adds to the record: admission here
+        // does not count it.
+        let (mut more_ops, mut more_glyphs) = (0u64, 0u64);
         let faces = self.f.npacks.max(1) as u64;
         // The block of text the runs being visited are in, its lines, and
         // whether its levels were resolved (`levels.rs`).
@@ -12014,11 +12138,24 @@ impl C {
                 let o = nodes_off + k * NODE + N_LEVELS;
                 let bidi = self.out[o] | self.out[o + 1] != 0;
                 (root_end, root_lines, root_bidi) = (ends[k] as usize, lines, bidi);
+                // What is struck again, each time a run and its glyphs,
+                // and perhaps an ellipsis a line.
+                let (mut bold, mut times) = (0u64, 0u64);
+                for j in range.clone() {
+                    let s = struck[j] as u64;
+                    bold += s * own_text[j] as u64;
+                    times = times.max(s);
+                }
                 glyphs += m * (sub + lines);
-                shaped += m * (sub + 2 * (ends[k] as usize - k) as u64);
+                more_glyphs += m * (bold + times * lines);
+                let items = sub + 2 * (ends[k] as usize - k) as u64;
+                shaped += m * items;
+                most(&mut caps, C_SEGMENT, fits(items));
                 // A glyph run per line and style, at most one a glyph; and
                 // an ellipsis a line.
                 ops += m * ((2 * sub + 1).min(lines * (runs + 1) * faces) + lines);
+                more_ops += m
+                    * ((2 * bold + times).min(times * lines * (runs + 1) * faces) + times * lines);
                 // Its inline boxes and atomic inlines, each placed in a
                 // slot of its own (`inline::place_runs`); an atomic
                 // inline's own boxes take none.
@@ -12047,7 +12184,6 @@ impl C {
                 ops += m * box_ops[k] as u64 * fragments;
             }
         }
-        let fits = |v: u64| v.min(u32::MAX as u64) as u32;
         // Admission against the profile: at every template's `data-max`
         // the instance must fit the session's tree.
         let at = self.els[self.body as usize].pos;
@@ -12145,7 +12281,7 @@ impl C {
         } else {
             0
         };
-        let (mut pg, mut psec) = ([0u8; HEADER - H_PAGE], [0u8; pages::PAGES_SECTION]);
+        let (mut pg, mut psec) = ([0u8; H_CAPACITIES - H_PAGE], [0u8; pages::PAGES_SECTION]);
         let pages_off = (media_off + media_len + 3) & !3;
         let pages_len = self.page_header(fixed::at(&order, ..count), &mut pg, &mut psec);
         let total = pages_off + pages_len;
@@ -12219,6 +12355,53 @@ impl C {
             &mut self.out[pages_off..total],
             fixed::at(&psec, ..pages_len),
         );
+        // The floats of one formatting context: each context's among its
+        // subtree, an instance of it apart.
+        box_ops = [0; MAX_EL];
+        for k in 0..count {
+            let e = *fixed::at(&order[..], k);
+            if self.els[e as usize].any_float == 0 {
+                continue;
+            }
+            let mut r = e;
+            loop {
+                let p = self.layout_parent(r);
+                if p == NO {
+                    break;
+                }
+                r = p;
+                if !self.in_flow_of(r as usize) {
+                    break;
+                }
+            }
+            if let Some(j) = order[..k].iter().position(|&o| o == r) {
+                let n = fixed::at_mut(&mut box_ops[..], j);
+                let each = fixed::at(&mults[..], k).checked_div(*fixed::at(&mults[..], j));
+                *n = n.saturating_add(each.unwrap_or(1));
+                most(&mut caps, C_FLOATS, *n);
+            }
+        }
+        caps[C_NODES] = max_nodes;
+        caps[C_TEXT] = max_text;
+        caps[C_EXT] = max_ext;
+        caps[C_SPLITS] = max_splits;
+        caps[C_OPS] = fits(ops + more_ops);
+        caps[C_GLYPHS] = fits(glyphs + more_glyphs);
+        caps[C_EFFECTS] = (nmats as u32)
+            .saturating_add(moving)
+            .max(ngrads.max(nshadows).max(ncuts) as u32);
+        caps[C_FACES] = self.f.npacks as u32;
+        caps[C_FONTS] = self.f.ntable as u32;
+        caps[C_SHAPED] = fits(shaped);
+        // The store keeps the last images sent, so a document may show
+        // more in turn; and it has no say in their size: what the profile
+        // holds of each.
+        if caps[C_IMAGES] != 0 {
+            caps[C_IMAGES] = caps[C_IMAGES].min(p.max_images as u32);
+            caps[C_IMAGE_SIDE] = p.image_side as u32;
+        }
+        caps[C_MEDIA] = self.nmedia as u32;
+        caps[C_DOC_BYTES] = total as u32;
         let h = &mut self.out[..HEADER];
         h.fill(0);
         fixed::put(h, 0, &MAGIC);
@@ -12235,8 +12418,11 @@ impl C {
         put32(h, H_EXPRS_LEN, self.em.xs_len as u32);
         put32(h, H_STRINGS, strings_off as u32);
         put32(h, H_STRINGS_LEN, self.em.slen as u32);
-        put32(h, H_MAX_NODES, max_nodes);
-        put32(h, H_MAX_TEXT, max_text);
+        put32(h, H_NEEDS, self.needs);
+        put32(h, H_OPEN, open);
+        for (k, &v) in caps.iter().enumerate() {
+            put32(h, H_CAPACITIES + 4 * k, v);
+        }
         put32(h, H_FONTS, fonts_off as u32);
         put32(h, H_FONTS_LEN, fonts_len as u32);
         h[H_PROFILE] = self.profile.id;
@@ -12249,8 +12435,6 @@ impl C {
         }
         fixed::put(h, H_PAGE, &pg);
         put32(h, H_PAGES, if pages_len > 0 { pages_off as u32 } else { 0 });
-        h[H_NEEDS] = self.needs as u8;
-        h[H_NEEDS_HIGH] = (self.needs >> 8) as u8;
         for k in 0..self.f.nscales.min(MAX_SCALES) {
             h[H_SCALES + k] = self.f.scales[k].min(255) as u8;
         }
@@ -12887,7 +13071,7 @@ impl C {
                 };
                 // A row's line is as tall as its one item, unless sized.
                 let alone = pk == K_ROW
-                    && self.flex_items(lp) == 1
+                    && self.flex_items(lp, false) == 1
                     && self.own_value(lp, b"height").is_none()
                     && self.own_value(lp, b"min-height").is_none();
                 // (Left: an `<svg>` sized neither way, with no viewBox,
@@ -14083,8 +14267,9 @@ impl C {
 
     /// How many in-flow items container `e` may hold: each child, each of
     /// a template's at its `data-max` (a windowed one once, as admission
-    /// counts it).
-    fn flex_items(&self, e: u16) -> u32 {
+    /// counts it); with `all`, the boxes out of its flow too (a block
+    /// places them where its flow had reached).
+    fn flex_items(&self, e: u16, all: bool) -> u32 {
         let mut n = 0u32;
         let mut c = self.els[e as usize].first;
         while c != NO {
@@ -14098,8 +14283,8 @@ impl C {
                         .unwrap_or(1)
                         .max(1) as u32
                 };
-                n = n.saturating_add(m.saturating_mul(self.flex_items(c)));
-            } else if !ch.skip && !out_of_flow(ch.st_position) {
+                n = n.saturating_add(m.saturating_mul(self.flex_items(c, all)));
+            } else if !ch.skip && (all || !out_of_flow(ch.st_position)) {
                 n = n.saturating_add(1);
             }
             c = ch.next;

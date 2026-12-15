@@ -182,7 +182,8 @@ impl<const N: usize> Text<N> {
 
 /// The longest prefix of `b` of at most `cap` bytes that ends on a UTF-8
 /// character boundary.
-fn utf8_prefix(b: &[u8], cap: usize) -> usize {
+#[inline(never)]
+pub fn utf8_prefix(b: &[u8], cap: usize) -> usize {
     if b.len() <= cap {
         return b.len();
     }

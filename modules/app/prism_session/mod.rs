@@ -1139,7 +1139,10 @@ fn load_document(s: &mut Session) {
         doc_load::Load::Pending => {}
         doc_load::Load::Failed => {
             s.doc_failed = true;
-            log(s, b"[prism] cannot read the document image");
+            // Its start is there when it is larger than the session holds.
+            if !refused_profile(s) {
+                log(s, b"[prism] cannot read the document image");
+            }
         }
         doc_load::Load::Done(n) => accept(s, n),
     }
@@ -1574,31 +1577,49 @@ fn read_rasters(s: &mut Session) {
     }
 }
 
-/// Whether the session refuses an image compiled for profile `id` and
-/// needing `needs`, logged: the capability it lacks, by name, or
-/// that the image's profile holds more than this session's.
-fn refused_profile(s: &Session, id: u8, needs: u16) -> bool {
-    let Err(why) = profile::admit(&ACTIVE, id, needs) else {
+/// What this session admits of an image.
+static ADMITS: profile::Admits = profile::admits(&ACTIVE);
+
+/// Whether the session refuses the image in `doc`, of which it may hold
+/// only the start, logged: the capability it lacks, or the capacity it
+/// holds too little of with both figures, by name; or that its build may
+/// leave out code the document needs which no capability names.
+#[inline(never)]
+fn refused_profile(s: &Session) -> bool {
+    let b = &s.doc[..document::HEADER];
+    if b[..4] != document::MAGIC {
+        return false;
+    }
+    let needs = document::u32_at(b, document::H_NEEDS);
+    let record = document::capacities(b);
+    let Err(why) = profile::admit(&ADMITS, b[document::H_PROFILE], needs, record) else {
         return false;
     };
+    let mut digits = [0u8; 12];
     let mut m = Arr([0u8; 160]);
     let mut o = resource::Out::new(&mut m);
-    o.put(b"[prism] the document ");
+    o.put(b"[prism] the document needs `");
     match why {
         profile::Refusal::Capability(cap) => {
-            o.put(b"needs `");
             o.put(profile::cap_name(cap));
             o.put(b"`, which this session's `");
             o.put(profile::name(&ACTIVE));
             o.put(b"` profile lacks");
         }
-        profile::Refusal::Profile => o.put(b"names a tier profile this session does not know"),
-        profile::Refusal::Capacities => {
-            o.put(b"was compiled for a profile this session's `");
+        profile::Refusal::Capacity(k, needs) => {
+            o.put(profile::capacity_name(k));
+            o.put(b"` ");
+            o.put(instance::decimal(
+                needs.min(i32::MAX as u32) as i32,
+                &mut digits,
+            ));
+            o.put(b"; this session holds ");
+            o.put(instance::decimal(ADMITS.holds[k] as i32, &mut digits));
+        }
+        profile::Refusal::Profile => {
+            o.put(b"profile: ");
             o.put(profile::name(&ACTIVE));
-            o.put(b"` does not contain; compile it with `profile: ");
-            o.put(profile::name(&ACTIVE));
-            o.put(b"`");
+            o.put(b"` when compiled");
         }
     }
     let n = o.len;
@@ -1724,27 +1745,13 @@ fn accept(s: &mut Session, n: usize) {
     {
         {
             match document::Doc::parse(&s.doc[..n]) {
-                Ok(doc)
-                    if refused_profile(s, doc.profile(), doc.needs()) || refused_need(s, &doc) =>
-                {
+                Ok(doc) if refused_profile(s) || refused_need(s, &doc) => {
                     s.doc_failed = true;
                 }
                 Ok(doc) => {
                     (s.clear, s.focus, s.focus_w) = instance::chrome(&doc);
                     // Its rows are another image's: what ran starts over.
                     s.input.time.reset();
-                    // Admission: the compiler checked the image against its
-                    // profile, which this session's holds; an image that
-                    // still claims more is refused rather than truncated.
-                    let (nodes, text) = doc.admission();
-                    if nodes > layout::MAX_NODES || text > layout::MAX_TEXT {
-                        s.doc_failed = true;
-                        log(
-                            s,
-                            b"[prism] the document may need more nodes or text than this session holds at its data-max bounds",
-                        );
-                        return;
-                    }
                     match instance::bind_fonts(&doc, &s.fonts, &mut s.tree) {
                         Ok(()) => {
                             s.doc_len = n;
@@ -1778,18 +1785,14 @@ fn accept(s: &mut Session, n: usize) {
                                 }
                             }
                         }
-                        Err(instance::FontsMismatch::Count) => {
+                        Err(why) => {
                             s.doc_failed = true;
                             log(
                                 s,
-                                b"[prism] `fonts` names a different number of glyph packs than the document was compiled with",
-                            );
-                        }
-                        Err(instance::FontsMismatch::Digest(_)) => {
-                            s.doc_failed = true;
-                            log(
-                                s,
-                                b"[prism] a glyph pack in `fonts` was baked from another font file than the document was compiled with",
+                                match why {
+                                    instance::FontsMismatch::Count => b"[prism] `fonts` names a different number of glyph packs than the document was compiled with".as_slice(),
+                                    instance::FontsMismatch::Digest(_) => b"[prism] a glyph pack in `fonts` was baked from another font file than the document was compiled with",
+                                },
                             );
                         }
                     }
@@ -2243,13 +2246,12 @@ fn edit_field(s: &mut Session, target: u32, edit: Edit, text: &[u8]) {
         let mut msg = Arr([0u8; 4 + model::VALUE_TEXT]);
         fixed::put(&mut msg, 0, &key.to_le_bytes());
         fixed::put(&mut msg, 4, fixed::at(&v, ..n));
-        let sys = unsafe { &*s.syscalls };
-        if !send(sys, s.commands_out, model::MSG_FIELD, &msg[..4 + n]) {
-            log(
-                s,
-                b"[prism] a field's value was not sent: commands channel full",
-            );
-        }
+        command(
+            s,
+            model::MSG_FIELD,
+            &msg[..4 + n],
+            b"a field's value was not sent",
+        );
     }
 }
 
@@ -2525,6 +2527,28 @@ fn utf8_prefix(b: &[u8]) -> &str {
     unsafe { core::str::from_utf8_unchecked(fixed::at(b, ..k)) }
 }
 
+/// Send the application command `ty`; whether the channel took it, logged
+/// as `what` when it is full.
+#[inline(never)]
+fn command(s: &Session, ty: u32, p: &[u8], what: &[u8]) -> bool {
+    let sent = send(unsafe { &*s.syscalls }, s.commands_out, ty, p);
+    if !sent {
+        commands_full(s, what);
+    }
+    sent
+}
+
+/// Log `what` the commands channel had no room for.
+fn commands_full(s: &Session, what: &[u8]) {
+    let mut m = [0u8; 64];
+    let mut o = resource::Out::new(&mut m);
+    o.put(b"[prism] ");
+    o.put(what);
+    o.put(b": commands channel full");
+    let n = o.len;
+    log(s, fixed::at(&m, ..n));
+}
+
 /// Tell the application the device pixel ratio frames are now drawn at
 /// (`surface.scale`, model.rs), so it can send images that need it.
 #[inline(never)]
@@ -2532,11 +2556,8 @@ fn say_scale(s: &Session, k: i32) {
     if s.commands_out < 0 {
         return;
     }
-    let sys = unsafe { &*s.syscalls };
     let p = (k as u16).to_le_bytes();
-    if !send(sys, s.commands_out, model::MSG_SCALE, &p) {
-        log(s, b"[prism] the ratio was not said: commands channel full");
-    }
+    command(s, model::MSG_SCALE, &p, b"the ratio was not said");
 }
 
 /// When a windowed list in view needs records the model does not hold,
@@ -2556,14 +2577,11 @@ fn ask_for_records(s: &mut Session) {
     if s.commands_out < 0 || s.asked == (list, first as u32) {
         return;
     }
-    let sys = unsafe { &*s.syscalls };
     let mut p = [0u8; 10];
     let (ty, len) = model::encode_want(&mut p, list, first, n);
-    if !send(sys, s.commands_out, ty, fixed::at(&p, ..len)) {
-        log(s, b"[prism] records not asked for: commands channel full");
-        return;
+    if command(s, ty, fixed::at(&p, ..len), b"records not asked for") {
+        s.asked = (list, first as u32);
     }
-    s.asked = (list, first as u32);
 }
 
 /// Say each scroll offset that changed (`scroll.at`, `model.rs`), so the
@@ -2585,7 +2603,7 @@ fn say_scrolls(s: &mut Session) {
         full |= !send(sys, out, model::MSG_SCROLL_AT, &p);
     });
     if full {
-        log(s, b"[prism] scroll offset not said: commands channel full");
+        commands_full(s, b"scroll offset not said");
     }
 }
 
@@ -2602,12 +2620,9 @@ fn emit(s: &mut Session, t: Target) {
     if s.commands_out < 0 {
         return;
     }
-    let sys = unsafe { &*s.syscalls };
     let arg = t.arg.to_le_bytes();
     let p: &[u8] = if t.has_arg { &arg } else { &[] };
-    if !send(sys, s.commands_out, t.verb, p) {
-        log(s, b"[prism] command dropped: commands channel full");
-    }
+    command(s, t.verb, p, b"command dropped");
 }
 
 /// A link activated (`document::LINK`): its `href`, as written, goes out
@@ -2632,10 +2647,7 @@ fn follow_link(s: &mut Session, t: Target) {
     fixed::put(&mut line, SAYS.len(), url);
     log(s, fixed::at(&line, ..SAYS.len() + url.len()));
     if s.commands_out >= 0 {
-        let sys = unsafe { &*s.syscalls };
-        if !send(sys, s.commands_out, document::LINK, url) {
-            log(s, b"[prism] link dropped: commands channel full");
-        }
+        command(s, document::LINK, url, b"link dropped");
     }
 }
 
@@ -3056,6 +3068,12 @@ fn read_input(s: &mut Session) {
 
 // --- Module ABI ----------------------------------------------------------
 
+/// The channel wired to port `n` (`dir` 0 in, 1 out); negative when none is.
+#[inline(never)]
+fn port(s: &Session, dir: u8, n: u8) -> i32 {
+    unsafe { dev_channel_port(&*s.syscalls, dir, n) }
+}
+
 /// # Safety
 /// Kernel module-ABI entry point: `state` is the loader-owned instance block
 /// of `state_size` bytes and `syscalls` the kernel's syscall table.
@@ -3089,21 +3107,17 @@ pub unsafe extern "C" fn module_new(
         let s = &mut *(state as *mut Session);
         s.syscalls = syscalls as *const SyscallTable;
         s.traits_in = in_chan;
-        s.pointer_in = dev_channel_port(&*s.syscalls, 0, 1);
-        s.nav_in = dev_channel_port(&*s.syscalls, 0, 2);
+        s.pointer_in = port(s, 0, 1);
+        s.nav_in = port(s, 0, 2);
         s.pixels_out = out_chan;
-        s.commands_out = dev_channel_port(&*s.syscalls, 1, 1);
-        s.gamepad_out = dev_channel_port(&*s.syscalls, 1, 2);
-        s.draw_out = dev_channel_port(&*s.syscalls, 1, 3);
-        s.a11y_out = dev_channel_port(&*s.syscalls, 1, 4);
-        s.text_in = dev_channel_port(&*s.syscalls, 0, 6);
-        s.actions_in = dev_channel_port(&*s.syscalls, 0, 7);
-        s.keys_in = dev_channel_port(&*s.syscalls, 0, 9);
-        s.clock_in = if anim::ON {
-            dev_channel_port(&*s.syscalls, 0, 13)
-        } else {
-            -1
-        };
+        s.commands_out = port(s, 1, 1);
+        s.gamepad_out = port(s, 1, 2);
+        s.draw_out = port(s, 1, 3);
+        s.a11y_out = port(s, 1, 4);
+        s.text_in = port(s, 0, 6);
+        s.actions_in = port(s, 0, 7);
+        s.keys_in = port(s, 0, 9);
+        s.clock_in = if anim::ON { port(s, 0, 13) } else { -1 };
         if s.a11y_out >= 0 || s.text_in >= 0 || s.actions_in >= 0 {
             s.access = zeroed(
                 s,
@@ -3129,22 +3143,19 @@ pub unsafe extern "C" fn module_new(
         } else {
             params_def::set_defaults(s);
         }
-        s.model_in = dev_channel_port(&*s.syscalls, 0, 3);
-        s.media_in = dev_channel_port(&*s.syscalls, 0, 10);
-        s.media_out = dev_channel_port(&*s.syscalls, 1, 5);
-        s.video_in = Arr([
-            dev_channel_port(&*s.syscalls, 0, 4),
-            dev_channel_port(&*s.syscalls, 0, 8),
-        ]);
+        s.model_in = port(s, 0, 3);
+        s.media_in = port(s, 0, 10);
+        s.media_out = port(s, 1, 5);
+        s.video_in = Arr([port(s, 0, 4), port(s, 0, 8)]);
         s.video_src = NO_VIDEO_SOURCE;
         if LIVE {
-            s.style_in = dev_channel_port(&*s.syscalls, 0, 5);
-            s.compiled_in = dev_channel_port(&*s.syscalls, 0, 11);
-            s.compile_out = dev_channel_port(&*s.syscalls, 1, 6);
+            s.style_in = port(s, 0, 5);
+            s.compiled_in = port(s, 0, 11);
+            s.compile_out = port(s, 1, 6);
         }
         if images::RASTER_BYTES != 0 {
-            s.decode_out = dev_channel_port(&*s.syscalls, 1, 7);
-            s.decoded_in = dev_channel_port(&*s.syscalls, 0, 12);
+            s.decode_out = port(s, 1, 7);
+            s.decoded_in = port(s, 0, 12);
             if s.decode_out >= 0 && s.decoded_in >= 0 {
                 s.rasters = zeroed(
                     s,

@@ -26,12 +26,12 @@
 //! media     the media elements and the resources it loads (below)
 //! ```
 //!
-//! Header: magic `PDIA`; the clear colour, focus ring colour and focus ring
+//! Header: magic `PDIB`; the clear colour, focus ring colour and focus ring
 //! width (fx); node and row counts; each section's offset and length; the
-//! admission facts, the most nodes and text bytes the image can
-//! instantiate given each template's `data-max`; and the tier profile it
-//! was compiled for (`profile.rs`), whose capacities it fits; and the
-//! device pixel ratios it was compiled for.
+//! admission facts, the capabilities the document needs and what it needs
+//! of each capacity given each template's `data-max` (`H_CAPACITIES`); the
+//! tier profile it was compiled for (`profile.rs`); and the device pixel
+//! ratios it was compiled for.
 //!
 //! Fonts: `[faces u8][fonts u8][0 u16]`, then each face's pack
 //! digest (the SHA-256 of the font file it was baked from, 32 bytes; a
@@ -102,12 +102,14 @@
 pub mod fixed;
 use fixed::Slice;
 
-pub const MAGIC: [u8; 4] = *b"PDIA";
+/// The format and, in its last character, the version: a reader takes only
+/// its own (`Doc::parse`).
+pub const MAGIC: [u8; 4] = *b"PDIB";
 pub const NO: u16 = 0xFFFF;
 
 // --- Header ----------------------------------------------------------------
 
-pub const HEADER: usize = 208;
+pub const HEADER: usize = H_CAPACITIES + 4 * CAPACITIES;
 pub const H_CLEAR: usize = 4;
 pub const H_FOCUS: usize = 8;
 pub const H_FOCUS_WIDTH: usize = 12;
@@ -119,19 +121,22 @@ pub const H_EXPRS: usize = 28;
 pub const H_EXPRS_LEN: usize = 32;
 pub const H_STRINGS: usize = 36;
 pub const H_STRINGS_LEN: usize = 40;
-pub const H_MAX_NODES: usize = 44;
-pub const H_MAX_TEXT: usize = 48;
+/// The capabilities the document needs (u32, `profile::CAP_*`).
+pub const H_NEEDS: usize = 44;
+/// The capacities the record below gives a floor for, not a bound (u32, bit
+/// `k` for entry `k`): how many items of a windowed list are instantiated,
+/// and how many dashes, dots or waves a line is drawn as, the surface
+/// decides; and an image store smaller than a document's images keeps the
+/// last ones sent. A frame that needs more than its session holds is
+/// reported as it is composed.
+pub const H_OPEN: usize = 48;
 pub const H_ROW_LIST: usize = 52;
 pub const H_ROWS_LEN: usize = 56;
 pub const H_FONTS: usize = 60;
 pub const H_FONTS_LEN: usize = 64;
-/// The tier profile's id (u8), the capabilities the document needs
-/// (`profile::CAP_*`, its low byte), the viewport's overflow (`VP_*`, u8),
-/// then the needs' high byte (`H_NEEDS_HIGH`). A session admits the image
-/// by the profile and the needs (`profile::admit`).
+/// The tier profile's id (u8). A session admits the image by it, the needs
+/// and the capacities (`profile::admit`).
 pub const H_PROFILE: usize = 68;
-pub const H_NEEDS: usize = 69;
-pub const H_NEEDS_HIGH: usize = 71;
 /// What the viewport (the root scroller, CSS Overflow 3 §3.3) takes from
 /// the root's or `body`'s `overflow`, `overscroll-behavior` and
 /// `scrollbar-width`: 0 is CSS's initial `visible`, which the viewport
@@ -177,8 +182,7 @@ pub const H_ROOT_MARGIN: usize = 104;
 /// for a consumer that lays out pages (never a session): the unnamed
 /// page's box and its margins (i32 fx each: width, height, top, right,
 /// bottom, left), the page count (u16; 0 for a document not compiled
-/// paged), then where the pages section is (u32; `H_PAGES`). Bytes 152
-/// on are free (0).
+/// paged), then where the pages section is (u32; `H_PAGES`).
 pub const H_PAGE: usize = 120;
 pub const H_PAGE_COUNT: usize = 144;
 /// The pages section: for each part of the pages (the pages from one
@@ -193,6 +197,10 @@ pub const H_PAGE_COUNT: usize = 144;
 /// the boxes broken across it (`layout::Tree::on_page`).
 pub const H_PAGES: usize = 148;
 pub const MAX_PAGES: usize = 32;
+/// What the document needs of each capacity, at its templates' `data-max`
+/// bounds: one record, a u32 each, in the order of `profile::C_*`.
+pub const H_CAPACITIES: usize = 152;
+pub const CAPACITIES: usize = 21;
 /// The most monolithic boxes (`contain: size`) a paged document holds.
 pub const MAX_MONO: usize = 8;
 
@@ -2132,6 +2140,13 @@ pub fn u32_at(b: &[u8], o: usize) -> u32 {
 
 // --- Reading -----------------------------------------------------------------
 
+/// The record of capacities in image `b` (`H_CAPACITIES`), of which a
+/// reader may hold only the start: a little-endian u32 each.
+pub fn capacities(b: &[u8]) -> &[u8; 4 * CAPACITIES] {
+    let r = b.get(H_CAPACITIES..).and_then(|r| r.first_chunk());
+    r.unwrap_or(&[0; 4 * CAPACITIES])
+}
+
 /// A validated image.
 #[derive(Clone, Copy)]
 pub struct Doc<'a> {
@@ -2190,18 +2205,19 @@ impl<'a> Doc<'a> {
             media: u32_at(b, H_MEDIA) as usize,
             media_len: u32_at(b, H_MEDIA_LEN) as usize,
         };
-        let within = |off: usize, len: usize| off.checked_add(len).is_some_and(|e| e <= b.len());
-        if d.node_count == 0
-            || !within(d.nodes, d.node_count * NODE)
-            || !within(d.list, d.row_count * 2)
-            || !within(d.rows, d.rows_len)
-            || !within(d.exprs, d.exprs_len)
-            || !within(d.strings, d.strings_len)
-            || !within(d.fonts, d.fonts_len)
-            || !within(d.pictures, d.pictures_len)
-            || !within(d.vectors, d.vectors_len)
-            || !within(d.media, d.media_len)
-        {
+        let sections = [
+            (d.nodes, d.node_count * NODE),
+            (d.list, d.row_count * 2),
+            (d.rows, d.rows_len),
+            (d.exprs, d.exprs_len),
+            (d.strings, d.strings_len),
+            (d.fonts, d.fonts_len),
+            (d.pictures, d.pictures_len),
+            (d.vectors, d.vectors_len),
+            (d.media, d.media_len),
+        ];
+        let outside = |&(off, len): &(usize, usize)| off.saturating_add(len) > b.len();
+        if d.node_count == 0 || sections.iter().any(outside) {
             return Err(Invalid::Bounds);
         }
         // The media table holds what its count says, its strings inside
@@ -2213,14 +2229,10 @@ impl<'a> Doc<'a> {
         {
             return Err(Invalid::Bounds);
         }
-        let string_ok = |at: usize| {
-            let off = u32_at(b, at) as usize;
-            off + u16_at(b, at + 4) as usize <= d.strings_len
-        };
         for k in 0..nm {
             let m = d.media + 4 + k * MEDIA;
-            if !string_ok(m + 4)
-                || !string_ok(m + 10)
+            if !d.has_string(m + 4, m + 8)
+                || !d.has_string(m + 10, m + 14)
                 || d.b[m + 1] as usize + d.b[m + 2] as usize > nr
             {
                 return Err(Invalid::Bounds);
@@ -2228,7 +2240,7 @@ impl<'a> Doc<'a> {
         }
         for k in 0..nr {
             let r = d.media + 4 + nm * MEDIA + k * RESOURCE;
-            if !string_ok(r + 4) || !string_ok(r + 10) {
+            if !d.has_string(r + 4, r + 8) || !d.has_string(r + 10, r + 14) {
                 return Err(Invalid::Bounds);
             }
         }
@@ -2265,11 +2277,11 @@ impl<'a> Doc<'a> {
             {
                 return Err(Invalid::Bounds);
             }
-            if d.b[n + N_KIND] != K_IMAGE && d.b[n + N_TEXT_KIND] == T_STATIC {
-                let off = u32_at(b, n + N_TEXT) as usize;
-                if off + u16_at(b, n + N_TEXT_LEN) as usize > d.strings_len {
-                    return Err(Invalid::Bounds);
-                }
+            if d.b[n + N_KIND] != K_IMAGE
+                && d.b[n + N_TEXT_KIND] == T_STATIC
+                && !d.has_string(n + N_TEXT, n + N_TEXT_LEN)
+            {
+                return Err(Invalid::Bounds);
             }
         }
         if u16_at(b, d.nodes + N_END) as usize != d.node_count {
@@ -2284,6 +2296,14 @@ impl<'a> Doc<'a> {
             }
         }
         Ok(d)
+    }
+
+    /// Whether the string whose offset (u32) is at byte `at` of the image
+    /// and length (u16) at `len` lies inside the strings.
+    #[inline(never)]
+    fn has_string(&self, at: usize, len: usize) -> bool {
+        let off = u32_at(&self.b, at) as usize;
+        off + u16_at(&self.b, len) as usize <= self.strings_len
     }
 
     pub fn clear(&self) -> [u8; 4] {
@@ -2307,8 +2327,23 @@ impl<'a> Doc<'a> {
     }
 
     /// The capabilities the document needs (`profile::CAP_*`).
-    pub fn needs(&self) -> u16 {
-        self.b[H_NEEDS] as u16 | (self.b[H_NEEDS_HIGH] as u16) << 8
+    pub fn needs(&self) -> u32 {
+        u32_at(&self.b, H_NEEDS)
+    }
+
+    /// What the document needs of capacity `k` (`H_CAPACITIES`).
+    pub fn capacity(&self, k: usize) -> u32 {
+        u32_at(&self.b, H_CAPACITIES + 4 * k)
+    }
+
+    /// The capacities whose figure is a floor (`H_OPEN`).
+    pub fn open_capacities(&self) -> u32 {
+        u32_at(&self.b, H_OPEN)
+    }
+
+    /// What the document needs of each capacity (`H_CAPACITIES`).
+    pub fn capacities(&self) -> &[u8; 4 * CAPACITIES] {
+        capacities(self.b.0)
     }
 
     /// The viewport's overflow (`VP_*`).
@@ -2365,14 +2400,6 @@ impl<'a> Doc<'a> {
             *v = u16_at(&self.b, o + 2 + 2 * j);
         }
         m
-    }
-
-    /// The most nodes and text bytes an instance can need.
-    pub fn admission(&self) -> (usize, usize) {
-        (
-            u32_at(&self.b, H_MAX_NODES) as usize,
-            u32_at(&self.b, H_MAX_TEXT) as usize,
-        )
     }
 
     pub fn node(&self, i: usize) -> &'a [u8; NODE] {

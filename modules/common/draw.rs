@@ -642,6 +642,16 @@ impl DrawList {
         Some(self.npaints as u16 - 1)
     }
 
+    /// The glyphs its runs hold.
+    pub fn glyphs_len(&self) -> usize {
+        self.glyphs_len
+    }
+
+    /// Its paints.
+    pub fn paints(&self) -> &[PaintDef] {
+        &self.paints[..self.npaints]
+    }
+
     /// Paint `k` (`Op::Gradient`).
     pub fn paint(&self, k: u16) -> &PaintDef {
         &self.paints[(k as usize).min(MAX_PAINTS.max(1) - 1)]

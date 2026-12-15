@@ -22,7 +22,8 @@ pub enum Load {
     Pending,
     /// The image is whole: this many bytes.
     Done(usize),
-    /// No path, the file could not be opened, or it does not fit.
+    /// No path, the file could not be opened, or it does not fit (`buf`
+    /// then holds its start).
     Failed,
 }
 
@@ -67,12 +68,12 @@ impl Loader {
             let path = fixed::at(&self.path, ..self.path_len);
             match unsafe { fluxor_rt::asset::open(sys, path) } {
                 Ok(fluxor_rt::asset::Asset::InPlace(bytes)) => {
+                    for (d, b) in buf.iter_mut().zip(bytes) {
+                        *d = *b;
+                    }
                     if bytes.len() > buf.len() {
                         self.state = ST_FAILED;
                         return Load::Failed;
-                    }
-                    for (d, b) in buf.iter_mut().zip(bytes) {
-                        *d = *b;
                     }
                     self.len = bytes.len();
                     self.state = ST_DONE;

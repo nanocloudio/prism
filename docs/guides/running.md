@@ -91,7 +91,7 @@ prism check hello.html --font fonts/font.ttf --font-sizes 20,32
 ```
 
 `compile` writes the document image, the artefact a session reads. It begins
-with the magic `PDIA`:
+with the magic `PDIB`:
 
 ```sh
 prism compile hello.html --font fonts/font.ttf --font-sizes 20,32 -w 480 -o hello.doc

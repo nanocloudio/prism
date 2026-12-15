@@ -9,10 +9,11 @@
 //! profile and the capabilities the document needs. A session admits an
 //! image when its own profile contains the image's (`contains`: every
 //! capacity at least as large, every capability and the sharpness level
-//! too) and has every capability the image needs (`admit`), and refuses it
-//! naming what it lacks. Profiles are ordered only where one contains the
-//! other: a kiosk with sound and no tables and a panel with tables are two
-//! profiles, and neither admits the other's images.
+//! too), has every capability the image needs and holds every capacity it
+//! records (`C_*`, `admit`), and refuses it naming what it lacks. Profiles
+//! are ordered only where one contains the other: a kiosk with sound and no
+//! tables and a panel with tables are two profiles, and neither admits the
+//! other's images.
 //!
 //! - `panel`: a microcontroller driving a panel (the RP2350 today).
 //!   A 480 x 480 frame at scale 1, and a small tree. Its glyph packs and
@@ -73,21 +74,22 @@ pub const SHARP_RUNTIME: u8 = 2;
 /// - `CAP_EMBED`: `<object>` and `<embed>`.
 /// - `CAP_PAGED`: an image laid out in pages (`@page`, forced breaks),
 ///   which the CLI and the WPT runner draw a page at a time.
-pub const CAP_TABLES: u16 = 1 << 0;
-pub const CAP_TEXT: u16 = 1 << 1;
-pub const CAP_COMPILES: u16 = 1 << 2;
-pub const CAP_MEDIA: u16 = 1 << 3;
-pub const CAP_SCRIPT: u16 = 1 << 4;
-pub const CAP_CELLS: u16 = 1 << 5;
-pub const CAP_ANIMATIONS: u16 = 1 << 6;
-pub const CAP_SHAPING: u16 = 1 << 7;
-pub const CAP_NESTED: u16 = 1 << 8;
-pub const CAP_EMBED: u16 = 1 << 9;
-pub const CAP_PAGED: u16 = 1 << 10;
-// Each capability's name, in bit order: a table of offsets, not pointers,
+pub const CAP_TABLES: u32 = 1 << 0;
+pub const CAP_TEXT: u32 = 1 << 1;
+pub const CAP_COMPILES: u32 = 1 << 2;
+pub const CAP_MEDIA: u32 = 1 << 3;
+pub const CAP_SCRIPT: u32 = 1 << 4;
+pub const CAP_CELLS: u32 = 1 << 5;
+pub const CAP_ANIMATIONS: u32 = 1 << 6;
+pub const CAP_SHAPING: u32 = 1 << 7;
+pub const CAP_NESTED: u32 = 1 << 8;
+pub const CAP_EMBED: u32 = 1 << 9;
+pub const CAP_PAGED: u32 = 1 << 10;
+// Each capability's name, in bit order, then each capacity's an image
+// records, in the record's order (`C_*`): a table of offsets, not pointers,
 // so a position-independent module can hold it.
 fluxor_rt::name_table!(
-    CAP_NAMES = [
+    NAMES = [
         b"tables",
         b"text",
         b"compiles",
@@ -98,14 +100,73 @@ fluxor_rt::name_table!(
         b"shaping",
         b"nested",
         b"embed",
-        b"paged"
+        b"paged",
+        b"max_nodes",
+        b"max_text",
+        b"max_ext",
+        b"max_splits",
+        b"max_flex",
+        b"max_floats",
+        b"max_depth",
+        b"max_ops",
+        b"max_glyphs",
+        b"gradient_stops",
+        b"effect_entries",
+        b"max_items",
+        b"item_text",
+        b"max_faces",
+        b"text_fonts",
+        b"max_shaped",
+        b"segment",
+        b"max_images",
+        b"image_side",
+        b"max_media",
+        b"doc_bytes"
     ]
 );
 
 /// The name of the lowest capability in `bits`, as a refusal gives it.
-pub fn cap_name(bits: u16) -> &'static [u8] {
-    CAP_NAMES.get(bits.trailing_zeros() as usize)
+pub fn cap_name(bits: u32) -> &'static [u8] {
+    name_at(bits.trailing_zeros() as usize)
 }
+
+/// The name of capacity `C_*`, as a refusal gives it: the profile's field.
+pub fn capacity_name(k: usize) -> &'static [u8] {
+    name_at(CAP_PAGED.trailing_zeros() as usize + 1 + k)
+}
+
+#[inline(never)]
+fn name_at(i: usize) -> &'static [u8] {
+    NAMES.get(i)
+}
+
+// What an image records of each capacity its document needs
+// (`document::H_CAPACITIES`, a u32 each, in this order), at its templates'
+// `data-max` bounds. What a figure bounds in a session is the profile
+// field it is named for; how the compiler measures it is in
+// `prism_compile/compile.rs` (`emit`).
+pub const C_NODES: usize = 0;
+pub const C_TEXT: usize = 1;
+pub const C_EXT: usize = 2;
+pub const C_SPLITS: usize = 3;
+pub const C_FLEX: usize = 4;
+pub const C_FLOATS: usize = 5;
+pub const C_DEPTH: usize = 6;
+pub const C_OPS: usize = 7;
+pub const C_GLYPHS: usize = 8;
+pub const C_STOPS: usize = 9;
+pub const C_EFFECTS: usize = 10;
+pub const C_ITEMS: usize = 11;
+pub const C_ITEM_TEXT: usize = 12;
+pub const C_FACES: usize = 13;
+pub const C_FONTS: usize = 14;
+pub const C_SHAPED: usize = 15;
+pub const C_SEGMENT: usize = 16;
+pub const C_IMAGES: usize = 17;
+pub const C_IMAGE_SIDE: usize = 18;
+pub const C_MEDIA: usize = 19;
+pub const C_DOC_BYTES: usize = 20;
+pub const CAPACITIES: usize = 21;
 
 /// A build's code budget, by instruction set: the text and
 /// read-only data of `prism_session` built in the profile's variant, in
@@ -128,7 +189,7 @@ pub struct Profile {
     /// profile admits of another is `contains`.
     pub id: u8,
     /// Its capabilities (`CAP_*`).
-    pub caps: u16,
+    pub caps: u32,
 
     // Tree (layout.rs).
     /// Most nodes, text bytes over all text nodes, and nodes with edges or
@@ -387,7 +448,7 @@ pub fn name(p: &Profile) -> &'static [u8] {
 
 impl Profile {
     /// Whether it has every capability in `caps`.
-    pub const fn has(&self, caps: u16) -> bool {
+    pub const fn has(&self, caps: u32) -> bool {
         self.caps & caps == caps
     }
 }
@@ -430,34 +491,105 @@ pub const fn holds(b: &Profile, a: &Profile) -> bool {
         && a.max_scale <= b.max_scale
         && a.animates & !b.animates == 0
 }
+
+/// What a session of profile `p` holds of each capacity an image records
+/// (`C_*`). A longer segment than `segment` is shaped in parts, cut after a
+/// space, so an image is not refused for it.
+pub const fn capacities(p: &Profile) -> [u32; CAPACITIES] {
+    let mut c = [0; CAPACITIES];
+    c[C_NODES] = p.max_nodes as u32;
+    c[C_TEXT] = p.max_text as u32;
+    c[C_EXT] = p.max_ext as u32;
+    c[C_SPLITS] = p.max_splits as u32;
+    c[C_FLEX] = p.max_flex as u32;
+    c[C_FLOATS] = p.max_floats as u32;
+    c[C_DEPTH] = p.max_depth as u32;
+    c[C_OPS] = p.max_ops as u32;
+    c[C_GLYPHS] = p.max_glyphs as u32;
+    c[C_STOPS] = p.gradient_stops as u32;
+    c[C_EFFECTS] = p.effect_entries as u32;
+    c[C_ITEMS] = p.max_items as u32;
+    c[C_ITEM_TEXT] = p.item_text as u32;
+    c[C_FACES] = p.max_faces as u32;
+    c[C_FONTS] = p.text_fonts as u32;
+    c[C_SHAPED] = p.max_shaped as u32;
+    c[C_SEGMENT] = u32::MAX;
+    c[C_IMAGES] = p.max_images as u32;
+    c[C_IMAGE_SIDE] = p.image_side as u32;
+    c[C_MEDIA] = p.max_media as u32;
+    c[C_DOC_BYTES] = p.doc_bytes as u32;
+    c
+}
+
 /// Why a session refuses an image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refusal {
-    /// The image names a profile this build does not know.
+    /// The image names a profile this build does not know, or one that
+    /// holds more than the session's somewhere the image records no need
+    /// for: its document may draw with code a smaller build leaves out
+    /// and no capability names.
     Profile,
     /// The image needs a capability the session lacks (`CAP_*`, the
     /// lowest of those it lacks).
-    Capability(u16),
-    /// The image's profile holds more than the session's somewhere.
-    Capacities,
+    Capability(u32),
+    /// The image needs more of capacity `C_*` than the session holds (the
+    /// first such in the record's order), and how much.
+    Capacity(usize, u32),
 }
 
-/// Whether a session built for `session` admits an image compiled for the
-/// profile `id` and needing the capabilities `needs`: the capabilities the
-/// image needs, not every one its profile has, and its profile's
-/// capacities.
-pub const fn admit(session: &Profile, id: u8, needs: u16) -> Result<(), Refusal> {
-    let lacks = needs & !session.caps;
+/// What a session of one profile admits, worked out as it is built.
+pub struct Admits {
+    /// Its capabilities (`CAP_*`).
+    caps: u32,
+    /// The profiles its own holds (`holds`), a bit for each id.
+    ids: u32,
+    /// What it holds of each capacity (`capacities`).
+    pub holds: [u32; CAPACITIES],
+}
+
+pub const fn admits(session: &Profile) -> Admits {
+    let (mut ids, mut id) = (0, 0);
+    while id < 32 {
+        if let Some(p) = by_id(id) {
+            ids |= (holds(session, &p) as u32) << id;
+        }
+        id += 1;
+    }
+    Admits {
+        caps: session.caps,
+        ids,
+        holds: capacities(session),
+    }
+}
+
+/// Whether the session `by` describes admits an image compiled for the
+/// profile `id` that needs the capabilities `needs` and the capacities
+/// `record` (as the image has them, a little-endian u32 each): the
+/// capabilities first, then the capacities, then that the session's
+/// profile holds what the image's does.
+pub const fn admit(
+    by: &Admits,
+    id: u8,
+    needs: u32,
+    record: &[u8; 4 * CAPACITIES],
+) -> Result<(), Refusal> {
+    let lacks = needs & !by.caps;
     if lacks != 0 {
         return Err(Refusal::Capability(lacks & lacks.wrapping_neg()));
     }
-    let Some(p) = by_id(id) else {
-        return Err(Refusal::Profile);
-    };
-    if holds(session, &p) {
+    let mut k = 0;
+    while k < CAPACITIES {
+        let o = 4 * k;
+        let needs = u32::from_le_bytes([record[o], record[o + 1], record[o + 2], record[o + 3]]);
+        if needs > by.holds[k] {
+            return Err(Refusal::Capacity(k, needs));
+        }
+        k += 1;
+    }
+    if id < 32 && by.ids >> id & 1 != 0 {
         Ok(())
     } else {
-        Err(Refusal::Capacities)
+        Err(Refusal::Profile)
     }
 }
 
@@ -478,21 +610,41 @@ const TABLED: Profile = Profile {
 };
 const _: () = assert!(!contains(&KIOSK, &TABLED) && !contains(&TABLED, &KIOSK));
 const _: () = assert!(contains(&KIOSK, &KIOSK) && contains(&TABLED, &TABLED));
-const _: () = assert!(matches!(admit(&KIOSK, 0, CAP_TEXT | CAP_MEDIA), Ok(())));
-const _: () = assert!(matches!(admit(&TABLED, 0, CAP_TEXT | CAP_TABLES), Ok(())));
+const NOTHING: [u8; 4 * CAPACITIES] = [0; 4 * CAPACITIES];
+const fn record(p: &Profile) -> [u8; 4 * CAPACITIES] {
+    let (c, mut r) = (capacities(p), NOTHING);
+    let mut k = 0;
+    while k < 4 * CAPACITIES {
+        r[k] = c[k / 4].to_le_bytes()[k % 4];
+        k += 1;
+    }
+    r
+}
+const _: () = assert!(admit(&admits(&KIOSK), 0, CAP_TEXT | CAP_MEDIA, &NOTHING).is_ok());
+const _: () = assert!(admit(&admits(&TABLED), 0, CAP_TEXT | CAP_TABLES, &NOTHING).is_ok());
 const _: () = assert!(matches!(
-    admit(&KIOSK, 0, CAP_TEXT | CAP_TABLES),
+    admit(&admits(&KIOSK), 0, CAP_TEXT | CAP_TABLES, &NOTHING),
     Err(Refusal::Capability(CAP_TABLES))
 ));
 const _: () = assert!(matches!(
-    admit(&TABLED, 0, CAP_MEDIA),
+    admit(&admits(&TABLED), 0, CAP_MEDIA, &NOTHING),
     Err(Refusal::Capability(CAP_MEDIA))
 ));
-// The shipped profiles: a panel refuses an interactive image's capacities
-// even when it needs nothing the panel lacks; an unknown id is refused.
+// The shipped profiles: each holds what it says it does; a panel refuses
+// an interactive image for the first capacity it needs more of, and for
+// its profile when it needs nothing the panel lacks; an unknown id is
+// refused.
+const _: () = assert!(admit(&admits(&PANEL), 0, 0, &record(&PANEL)).is_ok());
 const _: () = assert!(matches!(
-    admit(&PANEL, 1, CAP_TEXT),
-    Err(Refusal::Capacities)
+    admit(&admits(&PANEL), 1, CAP_TEXT, &record(&INTERACTIVE)),
+    Err(Refusal::Capacity(C_NODES, 256))
 ));
-const _: () = assert!(matches!(admit(&INTERACTIVE, 0, CAP_TEXT), Ok(())));
-const _: () = assert!(matches!(admit(&INTERACTIVE, 9, 0), Err(Refusal::Profile)));
+const _: () = assert!(matches!(
+    admit(&admits(&PANEL), 1, CAP_TEXT, &NOTHING),
+    Err(Refusal::Profile)
+));
+const _: () = assert!(admit(&admits(&INTERACTIVE), 0, CAP_TEXT, &record(&PANEL)).is_ok());
+const _: () = assert!(matches!(
+    admit(&admits(&INTERACTIVE), 9, 0, &NOTHING),
+    Err(Refusal::Profile)
+));

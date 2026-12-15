@@ -191,7 +191,7 @@ impl Tree {
     /// (CSS 2.2 §9.4.1): it is not a block, or it makes a formatting
     /// context of its own (it clips or scrolls, is `flow-root`, floats, is
     /// out of flow, or is a flex, grid or table item).
-    fn own_context(&self, i: usize) -> bool {
+    pub(super) fn own_context(&self, i: usize) -> bool {
         let n = &self.nodes[i];
         n.kind != Kind::Block
             || n.clip

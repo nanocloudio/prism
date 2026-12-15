@@ -23,7 +23,11 @@ use super::layout::{
     Align, Ext, Kind, Node, Position, Size, TextAlign, Tree, Unbroken, WhiteSpace, Windows, NONE,
     PE_AUTO, PE_INHERIT, PE_NONE,
 };
+#[cfg(not(feature = "panel"))]
+use super::model::utf8_prefix;
 use super::model::Model;
+#[cfg(not(feature = "panel"))]
+use super::profile::C_ITEM_TEXT;
 use super::shape::Face;
 
 /// Timed rows (`document::M_TIME`) one node applies.
@@ -758,12 +762,16 @@ fn visit(
                 }
                 t.text_node(parent, out, env.model.text(src))
             }
-            T_FIELD => t.text_node(
-                parent,
-                out,
-                env.model
-                    .item(env.list, env.index.max(0) as usize, src as usize),
-            ),
+            T_FIELD => {
+                let s = env
+                    .model
+                    .item(env.list, env.index.max(0) as usize, src as usize);
+                // As much as the document was admitted for, where a model
+                // holds more.
+                #[cfg(not(feature = "panel"))]
+                let s = at(s, ..utf8_prefix(s, doc.capacity(C_ITEM_TEXT) as usize));
+                t.text_node(parent, out, s)
+            }
             T_EXPR => {
                 let mut digits = [0u8; 12];
                 let s = decimal(env.eval(doc, src as u16), &mut digits);
@@ -1084,7 +1092,7 @@ fn apply(n: &mut Node, x: &mut Ext, s: &Style) -> bool {
 }
 
 /// `v` in decimal.
-fn decimal(v: i32, out: &mut [u8; 12]) -> &[u8] {
+pub fn decimal(v: i32, out: &mut [u8; 12]) -> &[u8] {
     let mut i = out.len();
     let neg = v < 0;
     let mut u = v.unsigned_abs();
