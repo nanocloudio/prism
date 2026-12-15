@@ -39,7 +39,7 @@
 use super::draw::{Arr, Rect, FX};
 #[cfg(not(feature = "panel"))]
 use super::layout::Intent;
-use super::layout::{Dir, Scrolls, Tree, Windows, NONE, NO_X, NO_Y};
+use super::layout::{Dir, Scrolls, Tree, Windows, Work, NONE, NO_X, NO_Y};
 
 /// An interactive node's identity: its verb and argument. Verb 0 is none.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -161,12 +161,12 @@ pub struct Interaction {
 /// Lay `t` out in `bounds` with the interaction's scroll offsets, keep the
 /// offsets it applied, and scroll a visible focus ring into view, which can
 /// take a second layout. Returns the node to draw the ring on, or `NONE`.
-pub fn settle(t: &mut Tree, bounds: Rect, ui: &mut Interaction) -> u16 {
-    t.layout(bounds, &ui.scrolls);
+pub fn settle(t: &mut Tree, wk: &mut Work, bounds: Rect, ui: &mut Interaction) -> u16 {
+    t.layout(wk, bounds, &ui.scrolls);
     ui.scrolls.sync(t);
     let ring = ui.ring(t);
     if t.reveal(ring, &mut ui.scrolls) {
-        t.layout(bounds, &ui.scrolls);
+        t.layout(wk, bounds, &ui.scrolls);
         ui.scrolls.sync(t);
     }
     ui.ring(t)

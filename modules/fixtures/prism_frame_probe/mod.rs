@@ -136,6 +136,7 @@ struct Probe {
     band_len: usize,
     band_sent: usize,
     tree: Tree,
+    work: layout::Work,
     list: DrawList,
     band: [u8; BAND_BYTES],
 }
@@ -258,10 +259,26 @@ fn render(s: &mut Probe) {
     let mut ring = layout::NONE;
     s.tree.clear();
     if let Ok(doc) = document::Doc::parse(&s.doc[..s.doc_len]) {
-        ring = instance::compose(&doc, &mut s.tree, &s.model, s.width, s.height, &mut ui);
+        ring = instance::compose(
+            &doc,
+            &mut s.tree,
+            &mut s.work,
+            &s.model,
+            s.width,
+            s.height,
+            &mut ui,
+        );
         if s.time_ms > 0 {
             ui.time.now = s.time_ms as i64 * 1000;
-            ring = instance::compose(&doc, &mut s.tree, &s.model, s.width, s.height, &mut ui);
+            ring = instance::compose(
+                &doc,
+                &mut s.tree,
+                &mut s.work,
+                &s.model,
+                s.width,
+                s.height,
+                &mut ui,
+            );
         }
         let (clear, focus, focus_w) = instance::chrome(&doc);
         s.clear = clear;
@@ -269,7 +286,7 @@ fn render(s: &mut Probe) {
         s.focus_w = focus_w;
     }
     s.list.clear();
-    s.tree.paint(&mut s.list, s.scale);
+    s.tree.paint(&s.work, &mut s.list, s.scale);
     s.tree
         .paint_focus(&mut s.list, ring, s.focus_w, s.focus_color, s.scale);
     s.rendered = true;

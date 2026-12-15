@@ -380,39 +380,19 @@ struct Session {
     input_buf: [u8; INPUT_BYTES],
 
     tree: Tree,
+    #[cfg(not(feature = "panel"))]
+    work: layout::Work,
     list: DrawList,
     band: [u8; REGION_HDR + BAND_BYTES],
 }
 
 const STATE_SIZE: usize = core::mem::size_of::<Session>();
-// Where the build measures the stack (not Thumb), the facts carry none;
-// on Thumb the session declares it (below). Architecture, not tier: the
-// depth comes from the variant's profile.
-#[cfg(not(target_arch = "arm"))]
+// The build measures the stack a step takes, and the facts carry none:
+// nothing a step calls recurses, however deep the document, and no table a
+// capacity sizes is on the stack. Fluxor admits the measured figure plus
+// the filesystem's providers' against the 40 KiB an RP2350 module gets; its
+// scheduler's stack fence reports the depth reached on the device.
 fluxor_rt::module_facts! { state: Session, arena: ARENA_BYTES }
-
-// The deepest a step goes on a microcontroller, which the build cannot
-// measure for it. Read from the Thumb image's call graph (frames of each
-// function, each recursive cycle at the profile's `max_depth`), 2026-11-30:
-// only layout's intrinsic sizing recurses a level per element (`hfw` and
-// `flex_line`, 1,128 B a level in the panel build, 2,736 B in the
-// interactive one, whose tables and floats are wider; `min_w`, 200 B a
-// level, runs within it), the deepest path being `module_step` (144 B),
-// `compose` (2,560 B) and `Tree::layout` (2,344 B) above it: 26,460 B at
-// the panel's 16 levels. Every phase of a step keeps its own frame and
-// messages go out through `send`, so nothing else on the path holds a
-// buffer; 10 KiB covers the path above the recursion and the kernel's
-// frames below a call. A file read (the document, a pack) is shallow
-// (`load_document`, 424 B), and Fluxor admits this figure plus the
-// filesystem's providers' (on an SD card, `fat32`, `sd` and `spi_pl022`:
-// 7,360 B) against the 40 KiB an RP2350 module gets. The scheduler's
-// stack fence reports the depth reached on the device.
-#[cfg(target_arch = "arm")]
-const LEVEL_BYTES: usize = if cfg!(feature = "panel") { 1152 } else { 2816 };
-#[cfg(target_arch = "arm")]
-const STACK: usize = 10 * 1024 + ACTIVE.max_depth * LEVEL_BYTES;
-#[cfg(target_arch = "arm")]
-fluxor_rt::module_facts! { state: Session, arena: ARENA_BYTES, stack: STACK }
 
 /// The heap holds the glyph packs read from files (`pack_arena`). A
 /// profile that reads them in place (the panel's: 0) gets room for them
@@ -494,7 +474,48 @@ struct DrawOut {
     enc: video_draw::Encoder,
     len: usize,
     sent: usize,
-    buf: [u8; ACTIVE.draw_bytes as usize],
+    buf: Stream,
+}
+
+/// The stream's bytes, aligned for what a panel's layout works in
+/// (`DrawOut::work`).
+#[repr(align(8))]
+struct Stream([u8; ACTIVE.draw_bytes as usize]);
+
+#[cfg(feature = "panel")]
+impl DrawOut {
+    /// The stream's bytes as what layout works in: free once the last
+    /// frame's are sent, until the next frame's are written over them
+    /// (`encode_draw`). `None` while any is still to send.
+    fn work(&mut self) -> Option<&mut layout::Work> {
+        const {
+            assert!(core::mem::size_of::<layout::Work>() <= core::mem::size_of::<Stream>());
+            assert!(core::mem::align_of::<layout::Work>() <= core::mem::align_of::<Stream>());
+        }
+        if self.sent < self.len {
+            return None;
+        }
+        // SAFETY: the bytes are initialised (`zeroed`), hold a `Work` and
+        // are aligned for one, and any bytes are one. They are borrowed with
+        // `self`, so nothing sends or encodes while it is used.
+        Some(unsafe { &mut *self.buf.0.as_mut_ptr().cast() })
+    }
+}
+
+/// What layout works in: a panel's draw stream, where nothing of it waits
+/// to be sent, so the panel holds no memory of its own for it; elsewhere
+/// the session's.
+#[cfg(feature = "panel")]
+macro_rules! work {
+    ($s:expr) => {
+        unsafe { $s.draw.as_mut() }.and_then(DrawOut::work)
+    };
+}
+#[cfg(not(feature = "panel"))]
+macro_rules! work {
+    ($s:expr) => {
+        Some(&mut $s.work)
+    };
 }
 
 const DRAW_OUT_BYTES: u32 = core::mem::size_of::<DrawOut>() as u32 - ACTIVE.draw_bytes;
@@ -707,10 +728,16 @@ fn build_frame(s: &mut Session) {
 }
 
 /// Lay the built tree out (`inline(never)`, as every other part of
-/// making a frame is, so layout's recursion starts under one small frame).
+/// making a frame is).
 #[inline(never)]
 fn layout_frame(s: &mut Session) {
-    match s.composing.layout(&mut s.tree, &mut s.input) {
+    let Some(work) = work!(s) else {
+        // Not while the last frame waits to be sent (a frame is begun after
+        // it has been): that first.
+        advance_frame(s);
+        return;
+    };
+    match s.composing.layout(&mut s.tree, work, &mut s.input) {
         Some(ring) => composed(s, ring),
         None => s.making = MAKE_BUILD,
     }
@@ -748,8 +775,10 @@ fn paint_frame(s: &mut Session) {
             } else {
                 (None, None)
             };
-            s.tree
-                .paint_caret(&mut s.list, field, caret, anchor, s.scale);
+            if let Some(work) = work!(s) {
+                s.tree
+                    .paint_caret(work, &mut s.list, field, caret, anchor, s.scale);
+            }
         }
     }
     build_tree(s);
@@ -781,7 +810,7 @@ fn finish_frame(s: &mut Session) {
     }
     s.band_len = 0;
     s.band_sent = 0;
-    if !s.draw.is_null() {
+    if s.draw_out >= 0 {
         encode_draw(s);
     } else if ACTIVE.rasterises && s.pixels_out >= 0 {
         draw_pixels(s);
@@ -799,7 +828,10 @@ fn doc(b: &Arr<u8, DOC_BYTES>, n: usize) -> Result<document::Doc<'_>, document::
 #[inline(never)]
 fn paint(s: &mut Session, ring: u16) {
     s.list.clear();
-    s.tree.paint(&mut s.list, s.scale);
+    let Some(work) = work!(s) else {
+        return;
+    };
+    s.tree.paint(work, &mut s.list, s.scale);
     s.tree
         .paint_scrollbar(&mut s.list, s.input.scrolling, s.scale);
     s.tree
@@ -854,7 +886,7 @@ fn encode_draw(s: &mut Session) {
     } else {
         None
     };
-    let mut out = video_draw::Out::new(&mut d.buf);
+    let mut out = video_draw::Out::new(&mut d.buf.0);
     d.enc.frame(
         &mut out,
         s.dev_w as u16,
@@ -894,7 +926,7 @@ fn encode_draw(s: &mut Session) {
 #[inline(never)]
 fn say_digest(s: &Session) {
     let d = unsafe { &*s.draw };
-    let h = document::fnv(&d.buf[..d.len]);
+    let h = document::fnv(&d.buf.0[..d.len]);
     let mut m = *b"[prism] frame digest=00000000 bytes=0000000000";
     for k in 0..8 {
         m[28 - k] = b"0123456789abcdef"[(h >> (k * 4)) as usize & 15];
@@ -928,7 +960,7 @@ fn send_draw(s: &mut Session) -> bool {
     let mut moved = false;
     while d.sent < d.len {
         let n = (d.len - d.sent).min(CHUNK_BYTES);
-        let w = unsafe { (sys.channel_write)(s.draw_out, d.buf.as_ptr().add(d.sent), n) };
+        let w = unsafe { (sys.channel_write)(s.draw_out, d.buf.0.as_ptr().add(d.sent), n) };
         if w <= 0 {
             return moved;
         }
@@ -3184,7 +3216,8 @@ pub unsafe extern "C" fn module_new(
         s.want_class = st::SIZE_EXPANDED;
         s.dirty = true;
         s.sink = SINK_FRAME;
-        if s.draw_out >= 0 {
+        // A panel lays out in its stream (`DrawOut::work`), wired or not.
+        if s.draw_out >= 0 || cfg!(feature = "panel") {
             s.draw = zeroed(
                 s,
                 core::mem::size_of::<DrawOut>(),
@@ -3197,7 +3230,8 @@ pub unsafe extern "C" fn module_new(
                 &raw mut (*s.draw).enc,
                 video_draw::Encoder::new(s.draw_limits),
             );
-        } else if s.pixels_out < 0 || !ACTIVE.rasterises {
+        }
+        if s.draw_out < 0 && (s.pixels_out < 0 || !ACTIVE.rasterises) {
             log(
                 s,
                 if s.pixels_out < 0 {

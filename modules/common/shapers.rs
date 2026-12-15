@@ -13,7 +13,7 @@
 //! presentation forms and to glyph extents), and `stch`.
 
 use super::data as d;
-use super::fixed::at;
+use super::fixed::{at, Arr};
 use super::{
     char_glyph, class_of, coverage, off16, prop_row, tag, u16be, Builder, Face, Glyph, Glyphs,
     Plan, Script, Shaper, Store, F_GLOBAL, F_HAS_FALLBACK, F_MANUAL_JOINERS, F_MANUAL_ZWJ,
@@ -303,62 +303,39 @@ fn compose_char(s: Shaper, a: u32, b: u32) -> Option<u32> {
         .map(|k| d::DECOMP[k] as u32)
 }
 
-/// Decompose `ab` into `out` (`decompose`): how many characters.
-fn decompose(
-    face: &Face,
-    s: Shaper,
-    shortest: bool,
-    ab: u32,
-    out: &mut [u32; 8],
-    n: &mut usize,
-) -> usize {
-    let Some((a, b)) = decompose_char(s, ab) else {
-        return 0;
-    };
-    if b != 0 && !face.pack.has(b) {
-        return 0;
-    }
-    let has_a = face.pack.has(a);
-    let mut push = |c: u32, n: &mut usize| {
-        if *n < out.len() {
-            out[*n] = c;
-            *n += 1;
-        }
-    };
-    if shortest && has_a {
-        push(a, n);
-        if b != 0 {
-            push(b, n);
-            return 2;
-        }
-        return 1;
-    }
-    let ret = decompose(face, s, shortest, a, out, n);
-    if ret > 0 {
-        if b != 0 {
-            if *n < 8 {
-                out[*n] = b;
-                *n += 1;
-            }
-            return ret + 1;
-        }
-        return ret;
-    }
-    if has_a {
-        let mut push = |c: u32, n: &mut usize| {
-            if *n < out.len() {
-                out[*n] = c;
-                *n += 1;
-            }
+/// `ab` decomposed into `out` (`decompose`): how many characters, 0 where
+/// the face lacks one. As far as the face has the first character, or
+/// with `shortest` only until it does.
+fn decompose(face: &Face, s: Shaper, shortest: bool, ab: u32, out: &mut [u32; 8]) -> usize {
+    // What each step leaves after the first character, the last step's
+    // nearest it; and the furthest first character the face has.
+    let mut rest = Arr([0u32; 7]);
+    let (mut cp, mut steps, mut found) = (ab, 0, (0, 0));
+    while steps < rest.len() && !(shortest && found.1 > 0) {
+        let Some((a, b)) = decompose_char(s, cp) else {
+            break;
         };
-        push(a, n);
-        if b != 0 {
-            push(b, n);
-            return 2;
+        if b != 0 && !face.pack.has(b) {
+            break;
         }
-        return 1;
+        rest[steps] = b;
+        steps += 1;
+        if face.pack.has(a) {
+            found = (a, steps);
+        }
+        cp = a;
     }
-    0
+    let (first, steps) = found;
+    if steps == 0 {
+        return 0;
+    }
+    out[0] = first;
+    let mut n = 1;
+    for &b in rest[..steps].iter().rev().filter(|&&b| b != 0) {
+        out[n] = b;
+        n += 1;
+    }
+    n
 }
 
 /// Decompose the character at `i` (`decompose_current_character`): how
@@ -377,8 +354,8 @@ fn decompose_current<G: Store>(
         return 1;
     }
     let mut out = [0u32; 8];
-    let mut n = 0;
-    if decompose(face, s, shortest, u, &mut out, &mut n) > 0 && n > 0 {
+    let n = decompose(face, s, shortest, u, &mut out);
+    if n > 0 {
         let made = buf.insert(i, n - 1) + 1;
         for (k, &c) in out.iter().enumerate().take(made) {
             let mut x = char_glyph(c, g.cluster);

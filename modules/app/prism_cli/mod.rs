@@ -301,6 +301,7 @@ struct Cli {
     fonts: fonts::Fonts,
     images: images::Images,
     tree: Tree,
+    work: layout::Work,
     list: DrawList,
     doc: [u8; DOC_BYTES],
     model_buf: [u8; DATA_BYTES],
@@ -1098,7 +1099,7 @@ fn refusal(s: &mut Cli, what: &[u8], e: data::Refusal, csv: bool) {
 fn compose(s: &mut Cli, w: i32, h: i32) {
     s.tree.clear();
     if let Ok(doc) = document::Doc::parse(&s.doc[..s.doc_len]) {
-        instance::compose(&doc, &mut s.tree, &s.model, w, h, &mut s.ui);
+        instance::compose(&doc, &mut s.tree, &mut s.work, &s.model, w, h, &mut s.ui);
         let (clear, _, _) = instance::chrome(&doc);
         s.clear = clear;
     }
@@ -1214,7 +1215,7 @@ unsafe fn start_job(s: &mut Cli) -> Result<(), ()> {
     if s.events_len > 0 {
         events::replay(s, lw, lh, frame);
     }
-    if unbroken || paged.is_some() && pager.cut(&mut s.tree).is_err() {
+    if unbroken || paged.is_some() && pager.cut(&mut s.tree, &s.work).is_err() {
         let mut num = [0u8; 12];
         let k = data::decimal(s.page as i32 + 1, &mut num);
         fail!(
@@ -1263,7 +1264,7 @@ encode_image's max_width and max_height); a raw format (ppm, pam, rgba, srf) tak
         s.list
             .push(draw::Op::FillRect(a.scaled(s.scale).snapped(), clear));
     }
-    s.tree.paint(&mut s.list, s.scale);
+    s.tree.paint(&s.work, &mut s.list, s.scale);
     // What did not fit was dropped: refused, never drawn short (the
     // compiler's frame estimate counts no dashes, dots or waves, whose
     // number is the laid-out length's).
@@ -1331,11 +1332,15 @@ fn page_job(
     // (`count_pages` counted them).
     for _ in 0..s.page {
         s.tree.clear();
-        if !matches!(pager.next(&doc, &mut s.tree, &s.model, [0, 0]), Ok(true)) {
+        if !matches!(
+            pager.next(&doc, &mut s.tree, &mut s.work, &s.model, [0, 0]),
+            Ok(true)
+        ) {
             break;
         }
     }
-    let Ok(Some([pw, ph, mt, mr, mb, ml])) = pager.start(&doc, &mut s.tree, &s.model, [0, 0])
+    let Ok(Some([pw, ph, mt, mr, mb, ml])) =
+        pager.start(&doc, &mut s.tree, &mut s.work, &s.model, [0, 0])
     else {
         return Err(());
     };
@@ -1367,7 +1372,7 @@ fn count_pages(s: &mut Cli) -> usize {
     let mut k = 0;
     while k < MAX_PAGE_JOBS {
         s.tree.clear();
-        match pager.next(&doc, &mut s.tree, &s.model, [0, 0]) {
+        match pager.next(&doc, &mut s.tree, &mut s.work, &s.model, [0, 0]) {
             Ok(true) => k += 1,
             Ok(false) => break,
             Err(_) => return k + 1,

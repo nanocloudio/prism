@@ -65,6 +65,8 @@ mod inline;
 mod snap;
 #[cfg(not(feature = "panel"))]
 pub use snap::{Anchors, Bindings, Intent, Snap, SNAP0};
+#[path = "sizes.rs"]
+mod sizes;
 #[path = "table.rs"]
 mod table;
 #[path = "used.rs"]
@@ -730,6 +732,47 @@ struct Win {
 /// hypothetical sizes.
 const MAX_FLEX: usize = super::tier::ACTIVE.max_flex;
 
+/// An item of the flex container whose lines are being resolved
+/// (`Tree::flex_lines`), and line `k`, as many as there are items.
+struct FlexItem {
+    /// Its node, whether its main size is settled, and which limit the
+    /// last round held it to (CSS flexbox 9.7).
+    id: Cell<u16>,
+    frozen: Cell<u8>,
+    held: Cell<i8>,
+    /// Its flex base size, its limits, its padding and borders and its
+    /// margins along the axis, and its main size.
+    base: Cell<i32>,
+    lo: Cell<i32>,
+    hi: Cell<i32>,
+    pad: Cell<i32>,
+    outer: Cell<i32>,
+    target: Cell<i32>,
+    /// Its content's size across.
+    nat: Cell<i32>,
+    /// Line `k`: one past its last item, its size across and how far down
+    /// it its items' baseline is.
+    end: Cell<u16>,
+    size: Cell<i32>,
+    asc: Cell<i32>,
+}
+
+/// What layout works in (`Tree::layout`), and what painting the laid-out
+/// tree reads of it: whoever holds the tree lends it for both, unchanged
+/// between them, and may use the memory for something else from then to the
+/// next layout. All integers, each written before it is read, so any bytes
+/// are a `Work`.
+pub struct Work {
+    /// Each node's sizes as last asked for, and what is asked for and not
+    /// known (`sizes.rs`).
+    memo: sizes::Memos,
+    asked: sizes::Asked,
+    /// The flow being laid out (`block.rs`), and the items of the flex
+    /// container whose lines are.
+    flowing: block::FlowState,
+    items: Arr<FlexItem, MAX_FLEX>,
+}
+
 pub struct Tree {
     nodes: Arr<Node, MAX_NODES>,
     len: usize,
@@ -810,7 +853,9 @@ pub struct Tree {
     /// The blocks of text beside floats, as their flow last laid them
     /// out (`block.rs` `Wrap`; the compiler admits no more).
     #[cfg(not(feature = "panel"))]
-    wraps: [Cell<block::Wrap>; super::document::MAX_WRAPS],
+    wraps: [block::Wrap; super::document::MAX_WRAPS],
+    /// The line whose characters are being put in visual order.
+    bidi: inline::Bidi,
     /// A page after an unforced break (`page_end`): how far down its
     /// part of the flow begins (fx; the flow is moved up by it), and the
     /// band (tree coordinates, top and end; none while empty, as zeroed)
@@ -907,7 +952,8 @@ impl Tree {
             vp_max_y: 0,
             sep: [const { Cell::new(NONE) }; super::document::MAX_SEPS],
             #[cfg(not(feature = "panel"))]
-            wraps: [const { Cell::new(block::WRAP0) }; super::document::MAX_WRAPS],
+            wraps: [const { block::Wrap::new() }; super::document::MAX_WRAPS],
+            bidi: inline::Bidi::new(),
             page_y: 0,
             band: [0; 2],
             page_fill: NONE,
@@ -1007,12 +1053,12 @@ impl Tree {
     /// across the end; an end in a box's bottom padding or border; nothing
     /// that fits; a sized box broken where a line was moved on (the reference browser
     /// spends its height on the page's room).
-    pub fn page_end(&self) -> Result<Option<i32>, Unbroken> {
-        self.page_break().map_err(|()| Unbroken)
+    pub fn page_end(&self, wk: &Work) -> Result<Option<i32>, Unbroken> {
+        self.page_break(wk).map_err(|()| Unbroken)
     }
 
     /// `page_end`, `Err` for an end not broken yet.
-    fn page_break(&self) -> Result<Option<i32>, ()> {
+    fn page_break(&self, wk: &Work) -> Result<Option<i32>, ()> {
         if !PAGED || self.vp_max_y == 0 || self.len == 0 {
             return Ok(None);
         }
@@ -1038,7 +1084,7 @@ impl Tree {
                     return Err(());
                 }
                 // After its content, in its height: empty space, sliced.
-                return self.page_slice(end);
+                return self.page_slice(wk, end);
             }
             if end < content.y {
                 break p;
@@ -1082,7 +1128,7 @@ impl Tree {
                     return Err(());
                 }
                 match n.kind {
-                    Kind::Block | Kind::Box if !flows => return self.page_slice(end),
+                    Kind::Block | Kind::Box if !flows => return self.page_slice(wk, end),
                     Kind::Block | Kind::Text if end < self.content_box(ci).y => break 'walk ci,
                     Kind::Block => {
                         p = ci;
@@ -1094,8 +1140,8 @@ impl Tree {
                         p = ci;
                         continue 'walk;
                     }
-                    Kind::Table => return self.page_table(ci, end),
-                    Kind::Text => match self.line_across(ci, end) {
+                    Kind::Table => return self.page_table(wk, ci, end),
+                    Kind::Text => match self.line_across(wk, ci, end) {
                         // A line taller than the page from its top: it
                         // overflows, sliced at each page's end (the reference browser
                         // 150 continues monolithic overflow; measured).
@@ -1105,18 +1151,18 @@ impl Tree {
                         None if end >= self.content_box(ci).y + self.content_box(ci).h => {
                             return Err(())
                         }
-                        None => return self.page_slice(end),
+                        None => return self.page_slice(wk, end),
                     },
                     // A block-level image is split across pages
                     // (the reference engine's image box when paginated; measured).
                     Kind::Image if self.nodes[p].kind == Kind::Block => {
-                        return self.page_slice(end)
+                        return self.page_slice(wk, end)
                     }
                     _ => return Err(()),
                 }
             }
             // Its children end above: the rest of its content box is empty.
-            return self.page_slice(end);
+            return self.page_slice(wk, end);
         };
         // A box that goes to the next page whole, with each box it is the
         // first content of (no break between a box's top and its first
@@ -1153,14 +1199,14 @@ impl Tree {
     /// A page ending at the page area's end, `y`, slicing the boxes
     /// across it: not where a line or an image other than a block's is
     /// across it (one that overflows its box).
-    fn page_slice(&self, y: i32) -> Result<Option<i32>, ()> {
+    fn page_slice(&self, wk: &Work, y: i32) -> Result<Option<i32>, ()> {
         for i in 0..self.len {
             let n = &self.nodes[i];
             if !n.hidden
                 && n.rect.y < y
                 && y < n.rect.y + n.rect.h
                 && (n.kind == Kind::Image && self.nodes[n.parent as usize].kind != Kind::Block
-                    || n.kind == Kind::Text && self.line_across(i, y).is_some()
+                    || n.kind == Kind::Text && self.line_across(wk, i, y).is_some()
                     || self.mono_of(i))
             {
                 return Err(());
@@ -1229,7 +1275,7 @@ impl Tree {
     /// 150 prints it (measured): a row across it is split, each cell's
     /// content sliced there (`cut`); not in its spacing, borders or
     /// padding.
-    fn page_table(&self, t: usize, y: i32) -> Result<Option<i32>, ()> {
+    fn page_table(&self, wk: &Work, t: usize, y: i32) -> Result<Option<i32>, ()> {
         let mut g = self.nodes[t].first;
         while g != NONE {
             let mut r = self.nodes[g as usize].first;
@@ -1242,11 +1288,11 @@ impl Tree {
                     while c != NONE {
                         let ci = c as usize;
                         c = self.nodes[ci].next;
-                        if !self.cut(ci, y) {
+                        if !self.cut(wk, ci, y) {
                             return Err(());
                         }
                     }
-                    return self.page_slice(y);
+                    return self.page_slice(wk, y);
                 }
             }
             g = self.nodes[g as usize].next;
@@ -1258,35 +1304,42 @@ impl Tree {
     /// a page's window cuts it: in a box without in-flow children, or in
     /// empty space after them, or in a child of which that is true; not
     /// in a box's edges, at a margin between boxes or across a float.
-    fn cut(&self, i: usize, y: i32) -> bool {
-        let n = &self.nodes[i];
-        let b = self.content_box(i);
-        if !(b.y < y && y < b.y + b.h)
-            || self.mono_of(i)
-            || n.clip
-            || n.scroll_key != 0
-            || n.position != Position::Static
-            || self.ext_of(i).xf != 0
-        {
-            return false;
-        }
-        match n.kind {
-            Kind::Text => self.line_across(i, y).is_none(),
-            Kind::Box => true,
-            Kind::Block => {
-                let mut c = n.first;
-                while c != NONE {
-                    let ci = c as usize;
-                    let r = self.nodes[ci].rect;
-                    c = self.nodes[ci].next;
-                    if self.nodes[ci].hidden || r.y + r.h <= y {
-                        continue;
-                    }
-                    return self.in_flow(ci) && (r.y == y || r.y < y && self.cut(ci, y));
-                }
-                true
+    fn cut(&self, wk: &Work, mut i: usize, y: i32) -> bool {
+        loop {
+            let n = &self.nodes[i];
+            let b = self.content_box(i);
+            if !(b.y < y && y < b.y + b.h)
+                || self.mono_of(i)
+                || n.clip
+                || n.scroll_key != 0
+                || n.position != Position::Static
+                || self.ext_of(i).xf != 0
+            {
+                return false;
             }
-            _ => false,
+            match n.kind {
+                Kind::Text => return self.line_across(wk, i, y).is_none(),
+                Kind::Box => return true,
+                Kind::Block => {}
+                _ => return false,
+            }
+            // Its first child that ends below `y`.
+            let mut c = n.first;
+            while c != NONE {
+                let ch = &self.nodes[c as usize];
+                if !ch.hidden && ch.rect.y + ch.rect.h > y {
+                    break;
+                }
+                c = ch.next;
+            }
+            if c == NONE {
+                return true;
+            }
+            i = c as usize;
+            let top = self.nodes[i].rect.y;
+            if !self.in_flow(i) || top >= y {
+                return self.in_flow(i) && top == y;
+            }
         }
     }
 
@@ -2006,22 +2059,27 @@ impl Tree {
     /// the viewport and scroll containers at the offsets `scrolls` holds for
     /// them. An offset past what its content now allows (the content
     /// shrank, or a wheel ran past its end) is clamped, which takes a
-    /// second pass.
-    pub fn layout(&mut self, bounds: Rect, scrolls: &Scrolls) {
+    /// second pass. What `wk` held before does not matter.
+    pub fn layout(&mut self, wk: &mut Work, bounds: Rect, scrolls: &Scrolls) {
+        let wk = &*wk;
         if self.len == 0 {
             return;
         }
         self.seps(NONE);
         #[cfg(not(feature = "panel"))]
         for c in &self.wraps {
-            c.set(block::WRAP0);
+            c.node.set(NONE);
         }
-        self.measure();
+        for m in &wk.memo[..self.len] {
+            m.reset();
+        }
+        wk.asked.reset();
+        self.measure(wk);
         self.vp = bounds;
         // Placed again when a block is found to have clearance whose
         // margin collapsed with its parent's (as the reference browser reflows).
         self.seps(ARMED);
-        let mut clamped = self.place(bounds, scrolls);
+        let mut clamped = self.place(wk, bounds, scrolls);
         let found = self.sep[0].get() != ARMED;
         for c in &self.sep {
             if c.get() == ARMED {
@@ -2029,19 +2087,22 @@ impl Tree {
             }
         }
         if found {
-            clamped = self.place(bounds, scrolls);
+            for m in &wk.memo[..self.len] {
+                m.forget();
+            }
+            clamped = self.place(wk, bounds, scrolls);
         }
         if clamped {
             let mut s = *scrolls;
             self.applied(&mut s);
-            self.place(bounds, &s);
+            self.place(wk, bounds, &s);
         }
         // Snapping containers to their snap positions (`snap.rs`).
         #[cfg(not(feature = "panel"))]
         if self.snap_all(scrolls.intent) {
             let mut s = *scrolls;
             self.applied(&mut s);
-            self.place(bounds, &s);
+            self.place(wk, bounds, &s);
         }
         if PAGED && self.page_fill != NONE {
             self.fill_page();
@@ -2052,7 +2113,7 @@ impl Tree {
 
     /// Place every node at the offsets `s` holds; returns whether one was
     /// past its end (and is now clamped in the tree, not yet applied).
-    fn place(&mut self, bounds: Rect, s: &Scrolls) -> bool {
+    fn place(&mut self, wk: &Work, bounds: Rect, s: &Scrolls) -> bool {
         // The root (`body`) in the initial containing block, the viewport:
         // inset by its margins across, or as wide as it says (centred by
         // `auto` margins), and as tall as it says or as its content; moved
@@ -2092,7 +2153,7 @@ impl Tree {
         };
         let h = match self.nodes[0].size.fixed() {
             Some(v) => bh.of(v),
-            None => self.hfw(0, w),
+            None => self.height_at(wk, 0, w),
         };
         let h = h
             .min(x.max_main.fixed().map_or(i32::MAX, |v| bh.of(v)))
@@ -2129,26 +2190,18 @@ impl Tree {
                     self.translate_and_clip(i);
                 }
             }
-            let extent = match self.nodes[i].kind {
-                Kind::Column | Kind::Row => self.place_axis(i),
-                Kind::Block => self.place_block(i),
-                Kind::Grid => self.place_grid(i),
-                Kind::Stack => {
-                    self.place_stack(i);
-                    0
+            // Again while a size it asks for was not known (`sizes.rs`).
+            let extent = loop {
+                let v = self.place_in(wk, i);
+                if self.settled(wk) {
+                    break v;
                 }
-                Kind::Text => {
-                    self.place_runs(i);
-                    0
-                }
-                Kind::Table => self.place_table(i),
-                Kind::Box | Kind::Image | Kind::Run | Kind::RowGroup | Kind::TableRow => 0,
             };
             #[cfg(not(feature = "panel"))]
             if self.nodes[i].dir & DIR_RTL != 0 {
                 self.mirror(i);
             }
-            self.place_absolute(i);
+            self.place_absolute(wk, i);
             if self.nodes[i].scroll_key != 0 {
                 // The flow's extent, until `scroll_ends` makes it the
                 // largest offset.
@@ -2160,6 +2213,21 @@ impl Tree {
             }
         }
         self.scroll_ends()
+    }
+
+    /// Place what node `i` holds in its flow: how far it goes along the
+    /// container's axis.
+    fn place_in(&mut self, wk: &Work, i: usize) -> i32 {
+        match self.nodes[i].kind {
+            Kind::Column | Kind::Row => return self.place_axis(wk, i),
+            Kind::Block => return self.place_block(wk, i),
+            Kind::Grid => return self.place_grid(i),
+            Kind::Table => return self.place_table(wk, i),
+            Kind::Stack => self.place_stack(i),
+            Kind::Text => self.place_runs(wk, i),
+            Kind::Box | Kind::Image | Kind::Run | Kind::RowGroup | Kind::TableRow => {}
+        }
+        0
     }
 
     /// Each scroll container's and the viewport's largest offsets, from
@@ -2554,7 +2622,7 @@ impl Tree {
         r.x = 2 * b.x + b.w - r.x - r.w - m[1] + m[3];
     }
 
-    fn place_absolute(&mut self, i: usize) {
+    fn place_absolute(&mut self, wk: &Work, i: usize) {
         let mut c = self.nodes[i].first;
         while c != NONE {
             let ci = c as usize;
@@ -2638,7 +2706,7 @@ impl Tree {
                 n.size.of(cb.w).map(|v| bw.of(v)).or(img.then_some(n.nat_w)),
                 x.min_main.of(cb.w).map(|v| bw.of(v)),
                 x.max_main.of(cb.w).map(|v| bw.of(v)),
-                self.fit_w(ci, room - m[3] - m[1]),
+                n.nat_w.min((room - m[3] - m[1]).max(self.least_w(wk, ci))),
                 cb.x,
                 cb.w,
                 (
@@ -2656,7 +2724,7 @@ impl Tree {
                 self.nodes[a].dir & DIR_RTL != 0,
                 false,
             );
-            let nat_h = self.hfw(ci, w);
+            let nat_h = self.height_at(wk, ci, w);
             let (h, top) = abs_axis(
                 x.offset[0].of(cb.h),
                 x.offset[2].of(cb.h),
@@ -2735,246 +2803,248 @@ impl Tree {
         self.ext_of(i).z
     }
 
+    /// Whether node `i` paints whole where it is in the flow it is in, its
+    /// own flow inside it: an item, a float or an atomic inline.
+    fn atomic(&self, i: usize) -> bool {
+        let p = self.nodes[i].parent;
+        p != NONE
+            && matches!(
+                self.nodes[p as usize].kind,
+                Kind::Row | Kind::Column | Kind::Grid | Kind::Stack | Kind::Text | Kind::Run
+            )
+            || self.floats(i)
+    }
+
     /// The order nodes paint in, as CSS stacks them (CSS 2 appendix E):
     /// in each stacking context, the root; then child contexts with a
     /// negative `z-index`; then its flow; then positioned boxes with `z-index:
     /// auto` (each with its flow) and child contexts at 0, in tree order;
     /// then child contexts with a positive `z-index`. Hit testing reads it
     /// backwards, so what is on top is hit.
+    ///
+    /// The walk keeps no stack: where it goes on after what is inside a
+    /// box is read off the tree (`painted`).
     fn stack_order(&mut self) {
-        let len = self.len;
-        // Subtree ends (nodes are stored in pre-order), and each node's
-        // owner: the context or positioned `auto` box whose flow it is in.
-        let mut end = Arr([0u16; MAX_NODES]);
-        let mut i = len;
-        while i > 0 {
-            i -= 1;
-            let mut e = i + 1;
-            let mut c = self.nodes[i].first;
-            while c != NONE {
-                e = end[c as usize] as usize;
-                c = self.nodes[c as usize].next;
-            }
-            end[i] = e as u16;
-        }
-        let mut owner = Arr([0u16; MAX_NODES]);
-        for i in 1..len {
-            let p = self.nodes[i].parent as usize;
-            owner[i] = if self.context(p) || self.nodes[p].position != Position::Static {
-                p as u16
-            } else {
-                owner[p]
+        self.order_len = 0;
+        // How many blocks of text may still be painted in two parts.
+        let mut spare = ORDER - self.len;
+        let mut at = self.open(0);
+        loop {
+            at = match at {
+                Paint::Around(c, above, last) => match self.beside(c, above, last) {
+                    Some(j) => self.open(j),
+                    None if !above => self.enter(c),
+                    None if c == 0 => return,
+                    None => self.painted(c),
+                },
+                Paint::Flow(r, content, j) => self.emit_flow(r, content, j, &mut spare),
+                Paint::Level(c, j) => self.emit_level(c, j),
             };
         }
-        let mut out = 0usize;
-        let mut order = Arr([0u16; ORDER]);
-        let mut spare = ORDER - len;
-        self.emit_context(0, &end, &owner, &mut order, &mut out, &mut spare);
-        self.order[..out].copy_from_slice(&order[..out]);
-        self.order_len = out;
     }
 
-    /// Emit stacking context `c` into `order` (see `stack_order`).
-    fn emit_context(
-        &self,
-        c: usize,
-        end: &Arr<u16, MAX_NODES>,
-        owner: &Arr<u16, MAX_NODES>,
-        order: &mut Arr<u16, ORDER>,
-        out: &mut usize,
-        spare: &mut usize,
-    ) {
-        push(order, out, c as u16);
-        let stop = end[c] as usize;
-        // Child contexts with a negative z, lowest first, ties in tree
-        // order; then the rest in phases.
-        for phase in 0..3 {
-            if phase == 0 || phase == 2 {
-                // Contexts below (phase 0) or above (phase 2) the flow.
-                let mut last: Option<(i32, usize)> = None;
-                loop {
-                    let mut best: Option<(i32, usize)> = None;
-                    let mut j = c + 1;
-                    while j < stop {
-                        if self.nodes[j].hidden {
-                            j = end[j] as usize;
-                            continue;
-                        }
-                        if self.context(j) {
-                            let z = self.z_of(j);
-                            let wanted = if phase == 0 { z < 0 } else { z > 0 };
-                            let k = (z, j);
-                            if wanted && last.is_none_or(|l| k > l) && best.is_none_or(|b| k < b) {
-                                best = Some(k);
-                            }
-                            j = end[j] as usize;
-                            continue;
-                        }
-                        j += 1;
-                    }
-                    match best {
-                        Some((_, j)) => {
-                            self.emit_context(j, end, owner, order, out, spare);
-                            last = best;
-                        }
-                        None => break,
-                    }
-                }
-                if phase == 0 {
-                    // The flow: nodes `c` owns, outside child contexts.
-                    self.emit_flow(c, c, end, owner, order, out, spare);
-                }
-                continue;
-            }
-            // Phase 1: positioned `auto` boxes with their flow, and
-            // contexts at z 0, in tree order.
-            let mut j = c + 1;
-            while j < stop {
-                let kid = self.in_picture(j);
-                if self.context(j) {
-                    if self.z_of(j) == 0 && !kid {
-                        self.emit_context(j, end, owner, order, out, spare);
-                    }
-                    j = end[j] as usize;
-                    continue;
-                }
-                if self.nodes[j].position != Position::Static && !kid {
-                    push(order, out, j as u16);
-                    self.emit_flow(j, j, end, owner, order, out, spare);
-                }
-                j += 1;
-            }
+    /// Append `v` to the paint order, while there is room.
+    fn emit(&mut self, v: usize) {
+        if self.order_len < ORDER {
+            self.order[self.order_len] = v as u16;
+            self.order_len += 1;
         }
     }
 
-    /// Emit the flow inside node `r` that `o` owns (`r` itself is emitted):
-    /// as CSS 2 appendix E paints it, the backgrounds and borders of its
+    /// Paint stacking context `c` next.
+    fn open(&mut self, c: usize) -> Paint {
+        self.emit(c);
+        Paint::Around(c, false, NONE)
+    }
+
+    /// Paint the flow inside box `r` next, its own first where it is a
+    /// picture's (`in_picture`).
+    fn enter(&mut self, r: usize) -> Paint {
+        match self.picture_box(self.nodes[r].first) {
+            Some(c) => self.open(c),
+            None => Paint::Flow(r, false, r + 1),
+        }
+    }
+
+    /// The first of a picture's boxes from `c` on that shows.
+    fn picture_box(&self, mut c: u16) -> Option<usize> {
+        while c != NONE && self.in_picture(c as usize) {
+            if !self.nodes[c as usize].hidden {
+                return Some(c as usize);
+            }
+            c = self.nodes[c as usize].next;
+        }
+        None
+    }
+
+    /// Where the walk goes on after box `i`, painted with all inside it.
+    fn painted(&mut self, i: usize) -> Paint {
+        let n = &self.nodes[i];
+        let p = n.parent as usize;
+        if self.in_picture(i) {
+            // The picture's next box, then what follows the picture.
+            return match self.picture_box(n.next) {
+                Some(c) => self.open(c),
+                None => Paint::Flow(self.around(p, true), false, p + 1),
+            };
+        }
+        let end = self.subtree_end(i);
+        if self.context(i) {
+            let c = self.around(p, false);
+            return match self.z_of(i) {
+                0 => Paint::Level(c, end),
+                z => Paint::Around(c, z > 0, i as u16),
+            };
+        }
+        if n.position != Position::Static {
+            return Paint::Level(self.around(p, false), i + 1);
+        }
+        Paint::Flow(self.around(p, true), true, end)
+    }
+
+    /// The stacking context (`flow`: the box whose flow) node `i` paints
+    /// in: itself, or the nearest it is inside.
+    fn around(&self, mut i: usize, flow: bool) -> usize {
+        while !(self.context(i)
+            || self.in_picture(i)
+            || flow && (self.nodes[i].position != Position::Static || self.atomic(i)))
+        {
+            i = self.nodes[i].parent as usize;
+        }
+        i
+    }
+
+    /// The next of context `c`'s child contexts below its flow (`above`:
+    /// above it) after context `last`: lowest first, ties in tree order.
+    fn beside(&self, c: usize, above: bool, last: u16) -> Option<usize> {
+        let stop = self.subtree_end(c);
+        let mut best: Option<(i32, usize)> = None;
+        let last = (last != NONE).then(|| (self.z_of(last as usize), last as usize));
+        let mut j = c + 1;
+        while j < stop {
+            let inner = self.context(j);
+            if inner && !self.nodes[j].hidden {
+                let k = (self.z_of(j), j);
+                let wanted = if above { k.0 > 0 } else { k.0 < 0 };
+                if wanted && last.is_none_or(|l| k > l) && best.is_none_or(|b| k < b) {
+                    best = Some(k);
+                }
+            }
+            j = if inner || self.nodes[j].hidden {
+                self.subtree_end(j)
+            } else {
+                j + 1
+            };
+        }
+        best.map(|b| b.1)
+    }
+
+    /// Context `c`'s positioned `auto` boxes, each with its flow, and its
+    /// child contexts at 0, in tree order from node `j` on.
+    fn emit_level(&mut self, c: usize, mut j: usize) -> Paint {
+        let stop = self.subtree_end(c);
+        while j < stop {
+            let own = !self.in_picture(j);
+            if self.context(j) {
+                if own && self.z_of(j) == 0 {
+                    return self.open(j);
+                }
+                j = self.subtree_end(j);
+                continue;
+            }
+            if own && self.nodes[j].position != Position::Static {
+                self.emit(j);
+                return self.enter(j);
+            }
+            j += 1;
+        }
+        Paint::Around(c, true, NONE)
+    }
+
+    /// Emit the flow inside node `r` (`r` itself is emitted) from node `j`
+    /// on: as CSS 2 appendix E paints it, the backgrounds and borders of its
     /// block-level boxes first, in tree order, then their content (text,
-    /// with its inline boxes). A flex or grid item paints atomically, as an
-    /// atomic inline does: at its place among the content, its own box and
-    /// then its own flow, the same way. A replaced box (an image) paints
-    /// whole with the backgrounds. A block of text with no background or
-    /// border paints with the content; one with them paints its box with
-    /// the backgrounds and its text with the content, while `spare` entries
-    /// last.
-    #[allow(clippy::too_many_arguments, reason = "the paint-order walk's state")]
-    fn emit_flow(
-        &self,
-        r: usize,
-        o: usize,
-        end: &Arr<u16, MAX_NODES>,
-        owner: &Arr<u16, MAX_NODES>,
-        order: &mut Arr<u16, ORDER>,
-        out: &mut usize,
-        spare: &mut usize,
-    ) {
-        let stop = end[r] as usize;
-        self.emit_kids(r, end, owner, order, out, spare);
-        // How many of this flow's decorated blocks of text were split: the
-        // first ones, in tree order.
-        let mut split = 0usize;
-        for content in [false, true] {
-            let mut seen = 0usize;
-            let mut j = r + 1;
-            while j < stop {
-                if self.context(j) {
-                    j = end[j] as usize;
-                    continue;
+    /// with its inline boxes; `content`). A flex or grid item paints
+    /// atomically, as an atomic inline does: at its place among the content,
+    /// its own box and then its own flow, the same way. A replaced box (an
+    /// image) paints whole with the backgrounds. A block of text with no
+    /// background or border paints with the content; one with them paints
+    /// its box with the backgrounds and its text with the content, while
+    /// `spare` entries last.
+    fn emit_flow(&mut self, r: usize, content: bool, mut j: usize, spare: &mut usize) -> Paint {
+        let stop = self.subtree_end(r);
+        while j < stop {
+            let n = &self.nodes[j];
+            if n.position != Position::Static || self.context(j) {
+                // Painted by the context this flow is in.
+                j = self.subtree_end(j);
+                continue;
+            }
+            if n.kind == Kind::Run {
+                j += 1;
+                continue;
+            }
+            if self.atomic(j) {
+                if content {
+                    self.emit(j);
+                    return self.enter(j);
                 }
-                let n = &self.nodes[j];
-                if owner[j] as usize != o || n.position != Position::Static || n.kind == Kind::Run {
-                    j += 1;
-                    continue;
-                }
-                let p = self.nodes[n.parent as usize].kind;
-                if matches!(
-                    p,
-                    Kind::Row | Kind::Column | Kind::Grid | Kind::Stack | Kind::Text | Kind::Run
-                ) || self.floats(j)
-                {
-                    // An item, a float or an atomic inline: atomic, among
-                    // the content.
-                    if content {
-                        push(order, out, j as u16);
-                        self.emit_flow(j, o, end, owner, order, out, spare);
+                j = self.subtree_end(j);
+                continue;
+            }
+            if n.kind != Kind::Text {
+                if !content {
+                    self.emit(j);
+                    if let Some(c) = self.picture_box(self.nodes[j].first) {
+                        return self.open(c);
                     }
-                    j = end[j] as usize;
-                    continue;
-                }
-                if n.kind != Kind::Text {
-                    if !content {
-                        push(order, out, j as u16);
-                        self.emit_kids(j, end, owner, order, out, spare);
-                    }
-                    j += 1;
-                    continue;
-                }
-                let x = self.ext_of(j);
-                let decorated = n.bg.3 != 0 || x.border != [0; 4];
-                if !decorated {
-                    if content {
-                        push(order, out, j as u16);
-                    }
-                } else if !content {
-                    if *spare > 0 {
-                        *spare -= 1;
-                        split += 1;
-                        push(order, out, j as u16 | BOX_ONLY);
-                    } else {
-                        push(order, out, j as u16);
-                    }
-                } else {
-                    if seen < split {
-                        push(order, out, j as u16 | CONTENT_ONLY);
-                    }
-                    seen += 1;
                 }
                 j += 1;
+                continue;
             }
+            let decorated = n.bg.3 != 0 || self.ext_of(j).border != [0; 4];
+            let both = j | BOX_ONLY as usize;
+            if !decorated {
+                if content {
+                    self.emit(j);
+                }
+            } else if !content {
+                if *spare > 0 {
+                    *spare -= 1;
+                    self.emit(both);
+                } else {
+                    self.emit(j);
+                }
+            } else if self.order[..self.order_len]
+                .iter()
+                .any(|&o| o as usize == both)
+            {
+                self.emit(j | CONTENT_ONLY as usize);
+            }
+            j += 1;
+        }
+        if !content {
+            Paint::Flow(r, true, r + 1)
+        } else if self.context(r) || self.in_picture(r) {
+            Paint::Level(r, r + 1)
+        } else {
+            self.painted(r)
         }
     }
 
     /// Whether node `j` is in a picture: a split SVG's `foreignObject`
-    /// block or a later part of its picture (`svg_fo.rs`), which paint
-    /// with the picture, where it paints (`emit_kids`).
+    /// block or a later part of its picture (`svg_fo.rs`), each a stacking
+    /// context or positioned, which paint with the picture, in tree order:
+    /// SVG paints a `foreignObject` among its shapes, all of it where the
+    /// `<svg>` paints.
     fn in_picture(&self, j: usize) -> bool {
         #[cfg(not(feature = "panel"))]
-        return self.nodes[self.nodes[j].parent as usize].kind == Kind::Image;
+        return j != 0 && self.nodes[self.nodes[j].parent as usize].kind == Kind::Image;
         #[cfg(feature = "panel")]
         {
             let _ = j;
             false
         }
-    }
-
-    /// Emit picture `r`'s boxes (`in_picture`), each a stacking context
-    /// or positioned, in tree order: SVG paints a `foreignObject` among
-    /// its shapes, all of it where the `<svg>` paints.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the paint-order walk's state, which a picture's boxes join"
-    )]
-    fn emit_kids(
-        &self,
-        r: usize,
-        end: &Arr<u16, MAX_NODES>,
-        owner: &Arr<u16, MAX_NODES>,
-        order: &mut Arr<u16, ORDER>,
-        out: &mut usize,
-        spare: &mut usize,
-    ) {
-        #[cfg(not(feature = "panel"))]
-        if self.nodes[r].kind == Kind::Image {
-            let mut c = self.nodes[r].first;
-            while c != NONE {
-                if !self.nodes[c as usize].hidden {
-                    self.emit_context(c as usize, end, owner, order, out, spare);
-                }
-                c = self.nodes[c as usize].next;
-            }
-        }
-        #[cfg(feature = "panel")]
-        let _ = (r, end, owner, order, out, spare);
     }
 
     /// The first pass, backward: every node's content size, children
@@ -2983,44 +3053,78 @@ impl Tree {
     /// and the largest across; a stack's the largest of each. Grids have
     /// none (their columns follow their width). Borders and padding are
     /// included.
-    fn measure(&mut self) {
+    fn measure(&mut self, wk: &Work) {
         let mut i = self.len;
         while i > 0 {
             i -= 1;
             let n = self.nodes[i];
-            let e = self.ext_of(i).inner();
-            let (ew, eh) = (e[1] + e[3], e[0] + e[2]);
-            let (w, h) = match n.kind {
-                Kind::Text => {
-                    // Its max-content width, and its height on one such
-                    // line (an empty block has no line box).
-                    let max = self.text_width(i, false);
-                    (max, self.text_height(i, max))
-                }
-                Kind::Image | Kind::Run => continue,
-                // Placed by their table.
-                Kind::RowGroup | Kind::TableRow => (0, 0),
-                // As wide as its columns at their most, and as tall.
-                Kind::Table => {
-                    let (_, w, h) = self.table_grid(i, None, false);
-                    (w, h)
-                }
-                Kind::Box => (0, 0),
-                // One column at its narrowest: an auto-fit grid's size
-                // without a definite width.
-                Kind::Grid => (n.min_cell, 0),
-                Kind::Column | Kind::Row | Kind::Stack => self.content_of(i),
-                // As wide as its widest child, and as tall as its flow is
-                // at that width.
-                Kind::Block => {
-                    let (w, _) = self.content_of(i);
-                    (w, self.block_flow(i, w, None).0)
+            if matches!(n.kind, Kind::Image | Kind::Run) {
+                continue;
+            }
+            let (w, h) = loop {
+                let v = self.content_size(wk, i);
+                if self.settled(wk) {
+                    break v;
                 }
             };
-            self.nodes[i].nat_w = w + ew;
-            self.nodes[i].nat_h = h + eh;
+            let e = self.ext_of(i).inner();
+            self.nodes[i].nat_w = w + e[1] + e[3];
+            self.nodes[i].nat_h = h + e[0] + e[2];
             if n.cell_extra >> KW_SHIFT != 0 && n.cell_h == 0 && n.kind != Kind::Grid {
-                self.keywords(i);
+                self.keywords(wk, i);
+                wk.memo[i].reset();
+            }
+        }
+    }
+
+    /// Node `i`'s content size (`measure`).
+    fn content_size(&self, wk: &Work, i: usize) -> (i32, i32) {
+        let n = &self.nodes[i];
+        match n.kind {
+            Kind::Text => {
+                // Its max-content width, and its height on one such
+                // line (an empty block has no line box).
+                let max = self.text_width(wk, i, false);
+                (max, self.text_height(wk, i, max))
+            }
+            // One column at its narrowest: an auto-fit grid's size
+            // without a definite width.
+            Kind::Grid => (n.min_cell, 0),
+            // As wide as its columns at their most, and as tall.
+            Kind::Table => {
+                let (_, w, h) = self.table_grid(wk, i, None, false);
+                (w, h)
+            }
+            Kind::Column | Kind::Row | Kind::Stack => self.content_of(i),
+            // As wide as its widest child, and as tall as its flow is
+            // at that width.
+            Kind::Block => {
+                let (w, _) = self.content_of(i);
+                (w, self.block_flow(wk, i, w).0)
+            }
+            // A group and a row are placed by their table.
+            _ => (0, 0),
+        }
+    }
+
+    /// Node `i`'s height at width `w` (`hfw`), worked out if it is not
+    /// known.
+    fn height_at(&self, wk: &Work, i: usize, w: i32) -> i32 {
+        loop {
+            let h = self.hfw(wk, i, w);
+            if self.settled(wk) {
+                return h;
+            }
+        }
+    }
+
+    /// Node `i`'s min-content width (`min_w`), worked out if it is not
+    /// known.
+    fn least_w(&self, wk: &Work, i: usize) -> i32 {
+        loop {
+            let w = self.min_w(wk, i);
+            if self.settled(wk) {
+                return w;
             }
         }
     }
@@ -3032,10 +3136,10 @@ impl Tree {
     /// the most (`sizing.rs`). Written over the sizes they replace (a row's
     /// item's and an absolutely positioned box's main ones) at each layout,
     /// children's before their parents' content widths are measured.
-    fn keywords(&mut self, i: usize) {
+    fn keywords(&mut self, wk: &Work, i: usize) {
         let n = self.nodes[i];
         let k = n.cell_extra >> KW_SHIFT;
-        let (lo, hi) = (self.min_w(i), n.nat_w);
+        let (lo, hi) = (self.least_w(wk, i), n.nat_w);
         let (bw, _) = self.box_extra(i);
         let px = |t: i32| Size::px(if n.border_box { t } else { t - bw.floor });
         let min = match k >> 2 & 3 {
@@ -3396,19 +3500,15 @@ impl Tree {
     }
 
     /// Resolve the flex lines of row or column `i` with content box
-    /// `content` (CSS flexbox 9.2-9.7): each in-flow item's id and main
-    /// size into `ids` and `target`, and where each line ends into `ends`.
+    /// `content` (CSS flexbox 9.2-9.7) into `Tree::items`: each in-flow
+    /// item's node and main size, and where each line ends.
     /// A container that wraps breaks a line before the item that would
     /// overflow it (§9.3; a column only at a definite height); one that
-    /// does not is one line. Returns how many lines.
-    fn flex_line(
-        &self,
-        i: usize,
-        content: Rect,
-        ids: &mut Arr<u16, MAX_FLEX>,
-        target: &mut Arr<i64, MAX_FLEX>,
-        ends: &mut Arr<u16, MAX_FLEX>,
-    ) -> usize {
+    /// does not is one line. Then what is across them (`line_cross`,
+    /// `cross_def`: that size is definite). Returns how many lines, and
+    /// their sum across.
+    fn flex_lines(&self, wk: &Work, i: usize, content: Rect, cross_def: bool) -> (usize, i64) {
+        let items = &wk.items;
         let parent = self.nodes[i];
         let vert = parent.kind == Kind::Column;
         let main = if vert { content.h } else { content.w };
@@ -3423,15 +3523,9 @@ impl Tree {
         let gap = parent.gap.max(0) as i64;
 
         // Each item's base size, limits, factors and margins along the
-        // axis (CSS flexbox 9.2-9.7).
-        let mut base = [0i64; MAX_FLEX];
-        let mut lo = [0i64; MAX_FLEX];
-        let mut hi = [0i64; MAX_FLEX];
-        let mut outer = [0i64; MAX_FLEX];
-        // Padding and borders along the axis: an item shrinks by its
-        // inner base size (§9.7 step 4c) and never below them.
-        let mut pad = [0i64; MAX_FLEX];
-        let mut frozen = Arr([false; MAX_FLEX]);
+        // axis (CSS flexbox 9.2-9.7), its padding and borders there: an item
+        // shrinks by its inner base size (§9.7 step 4c) and never below
+        // them.
         let mut n = 0usize;
         let mut c = parent.first;
         while c != NONE {
@@ -3461,20 +3555,21 @@ impl Tree {
                 // it shares out heights.
                 let m = x.margin;
                 let (bw, _) = self.box_extra(ci);
-                let fit = self.fit_w(ci, cross - m[3] - m[1]);
+                let fit = self.fit_w(wk, ci, cross - m[3] - m[1]);
                 let (_, w) = cross_place(ch.align, &x, bw, fit, cross0, cross, m[3], m[1], true);
-                nat = self.hfw(ci, w);
+                nat = self.hfw(wk, ci, w);
             }
-            let (b, l, h) = self.flex_base(ci, vert, main, def, nat);
+            let (b, l, h) = self.flex_base(wk, ci, vert, main, def, nat);
             let (bw, bh) = self.box_extra(ci);
-            ids[n] = c_id(ci);
-            pad[n] = if vert { bh } else { bw }.floor as i64;
-            base[n] = b;
-            lo[n] = l;
-            hi[n] = h;
-            target[n] = clamp(b, l, h);
             let m = x.margin;
-            outer[n] = if vert { m[0] + m[2] } else { m[1] + m[3] } as i64;
+            let t = &items[n];
+            t.id.set(ci as u16);
+            t.pad.set(if vert { bh } else { bw }.floor);
+            t.base.set(b);
+            t.lo.set(l);
+            t.hi.set(h);
+            t.target.set(clamp(b, l, h));
+            t.outer.set(if vert { m[0] + m[2] } else { m[1] + m[3] });
             n += 1;
         }
         let main = main as i64;
@@ -3482,95 +3577,104 @@ impl Tree {
         let (mut lines, mut a) = (0usize, 0usize);
         while a < n {
             // The line: items while their outer hypothetical sizes fit.
+            let long = |k: usize| (items[k].target.get() + items[k].outer.get()) as i64;
             let mut b = a + 1;
-            let mut used = target[a] + outer[a];
-            while b < n && !(wrap && used + gap + target[b] + outer[b] > main) {
-                used += gap + target[b] + outer[b];
+            let mut used = long(a);
+            while b < n && !(wrap && used + gap + long(b) > main) {
+                used += gap + long(b);
                 b += 1;
             }
-            ends[lines] = b as u16;
+            items[lines].end.set(b as u16);
             lines += 1;
             let growing = main - used > 0;
+            let line = &items[a..b];
+            // How much of the free space an item takes, of its line's.
+            let weigh = |t: &FlexItem| {
+                let ch = &self.nodes[t.id.get() as usize];
+                if growing {
+                    ch.grow as i64
+                } else {
+                    ch.shrink as i64 * (t.base.get() - t.pad.get()).max(0) as i64
+                }
+            };
             // Items that cannot flex keep their hypothetical size.
-            for k in a..b {
-                let ch = &self.nodes[ids[k] as usize];
+            for t in line {
+                let ch = &self.nodes[t.id.get() as usize];
                 let factor = if growing { ch.grow } else { ch.shrink };
-                frozen[k] = factor == 0
-                    || (growing && base[k] > target[k])
-                    || (!growing && base[k] < target[k]);
+                let (base, target) = (t.base.get(), t.target.get());
+                let held = factor == 0
+                    || if growing {
+                        base > target
+                    } else {
+                        base < target
+                    };
+                t.frozen.set(held as u8);
             }
             // Resolve the flexible lengths: share out the free space,
             // freeze the items it pushes past a limit, and again; each
             // round freezes at least one, so there are at most `n` + 1.
             for _ in a..=b {
-                if frozen[a..b].iter().all(|&f| f) {
-                    break;
-                }
                 let mut used = gap * (b - a - 1) as i64;
                 let mut weight = 0i64;
-                for k in a..b {
-                    let ch = &self.nodes[ids[k] as usize];
-                    used += outer[k];
-                    if frozen[k] {
-                        used += target[k];
+                let mut loose = false;
+                for t in line {
+                    used += t.outer.get() as i64;
+                    if t.frozen.get() != 0 {
+                        used += t.target.get() as i64;
                     } else {
-                        used += base[k];
-                        weight += if growing {
-                            ch.grow as i64
-                        } else {
-                            ch.shrink as i64 * (base[k] - pad[k]).max(0)
-                        };
+                        loose = true;
+                        used += t.base.get() as i64;
+                        weight += weigh(t);
                     }
+                }
+                if !loose {
+                    break;
                 }
                 let free = main - used;
                 // Cumulative shares, so rounding never leaves a seam.
                 let mut cum = 0i64;
                 let mut violation = 0i64;
-                let mut clamped = [0i8; MAX_FLEX];
-                for k in a..b {
-                    if frozen[k] {
+                for t in line {
+                    if t.frozen.get() != 0 {
                         continue;
                     }
-                    let ch = &self.nodes[ids[k] as usize];
-                    let w = if growing {
-                        ch.grow as i64
-                    } else {
-                        ch.shrink as i64 * (base[k] - pad[k]).max(0)
-                    };
-                    let before = if weight > 0 {
-                        free * cum / weight.max(1)
-                    } else {
-                        0
-                    };
-                    cum += w;
-                    let after = if weight > 0 {
-                        free * cum / weight.max(1)
-                    } else {
-                        0
-                    };
-                    let raw = (base[k] + after - before).max(pad[k]);
-                    let t = clamp(raw, lo[k], hi[k]);
-                    violation += t - raw;
-                    clamped[k] = (t > raw) as i8 - (t < raw) as i8;
-                    target[k] = t;
+                    let upto = |cum: i64| (free * cum).checked_div(weight).unwrap_or(0);
+                    let before = upto(cum);
+                    cum += weigh(t);
+                    let raw = (t.base.get() as i64 + upto(cum) - before).max(t.pad.get() as i64);
+                    let v = raw.min(t.hi.get() as i64).max(t.lo.get() as i64);
+                    violation += v - raw;
+                    t.held.set((v > raw) as i8 - (v < raw) as i8);
+                    t.target.set(v as i32);
                 }
-                for k in a..b {
-                    if !frozen[k] {
-                        frozen[k] = violation == 0
-                            || (violation > 0 && clamped[k] > 0)
-                            || (violation < 0 && clamped[k] < 0);
+                for t in line {
+                    if t.frozen.get() == 0 {
+                        let held = t.held.get();
+                        let over = if violation > 0 { held > 0 } else { held < 0 };
+                        t.frozen.set((violation == 0 || over) as u8);
                     }
                 }
             }
             a = b;
         }
-        lines
+        (
+            lines,
+            self.line_cross(wk, vert, cross, cross_def, gap, lines),
+        )
     }
 
     /// Item `ci`'s flex base size and its least and most main size (CSS
     /// flexbox 9.2 step 3, 4.5), `nat` its content's size along the axis,
     /// in a container `main` long (`def`: definite).
-    fn flex_base(&self, ci: usize, vert: bool, main: i32, def: bool, nat: i32) -> (i64, i64, i64) {
+    fn flex_base(
+        &self,
+        wk: &Work,
+        ci: usize,
+        vert: bool,
+        main: i32,
+        def: bool,
+        nat: i32,
+    ) -> (i32, i32, i32) {
         let ch = &self.nodes[ci];
         let x = self.ext_of(ci);
         let (bw, bh) = self.box_extra(ci);
@@ -3585,10 +3689,7 @@ impl Tree {
         // The automatic minimum: the content's size, or the item's own
         // size if that is smaller; none for a scroll container (one that
         // clips as `overflow: clip` does is not one).
-        let h = x
-            .max_main
-            .of_if(main, def)
-            .map_or(i64::MAX, |v| be.of(v) as i64);
+        let h = x.max_main.of_if(main, def).map_or(i32::MAX, |v| be.of(v));
         // The automatic minimum is no more than a definite maximum
         // (CSS flexbox 4.5).
         let l = if ch.min_auto && (!ch.clip || ch.clip_only) {
@@ -3597,14 +3698,14 @@ impl Tree {
             let content = if vert || ch.kind == Kind::Image {
                 nat
             } else {
-                self.min_w(ci)
+                self.min_w(wk, ci)
             };
             let own = ch.size.of_if(main, def).map_or(content, |v| be.of(v));
-            (content.min(own) as i64).min(h) as i32
+            content.min(own).min(h)
         } else {
             x.min_main.of_if(main, def).map_or(0, |v| be.of(v))
         };
-        (b.max(0) as i64, l.max(0) as i64, h)
+        (b.max(0), l.max(0), h)
     }
 
     /// Each item's content size across (`nat`), and each line's cross
@@ -3612,29 +3713,24 @@ impl Tree {
     /// to hold those aligned by their baselines, and how far down that
     /// baseline is (`asc`) (CSS flexbox 9.4 step 8). Returns the lines'
     /// sum, `gap` between them.
-    #[allow(clippy::too_many_arguments, reason = "one container's line facts")]
     fn line_cross(
         &self,
+        wk: &Work,
         vert: bool,
         cross: i32,
         def: bool,
         gap: i64,
-        (ids, target, ends): (
-            &Arr<u16, MAX_FLEX>,
-            &Arr<i64, MAX_FLEX>,
-            &Arr<u16, MAX_FLEX>,
-        ),
         lines: usize,
-        nat: &mut [i32; MAX_FLEX],
-        (size, asc): (&mut [i32; MAX_FLEX], &mut [i32; MAX_FLEX]),
     ) -> i64 {
+        let items = &wk.items;
         let (mut a, mut sum) = (0usize, -gap);
         for l in 0..lines {
-            let b = ends[l] as usize;
+            let b = items[l].end.get() as usize;
             // Below a baseline, an item's end may be above it (negative).
             let (mut most, mut up, mut down) = (0, 0, i32::MIN / 2);
-            for k in a..b {
-                let idx = ids[k] as usize;
+            for it in &items[a..b] {
+                let idx = it.id.get() as usize;
+                let target = it.target.get();
                 let x = self.ext_of(idx);
                 let m = x.margin;
                 let (bw, bh) = self.box_extra(idx);
@@ -3647,26 +3743,28 @@ impl Tree {
                 // space there is (CSS flexbox 9.4 step 11).
                 // A picture: the width its ratio gives its height (step 7).
                 let n = &self.nodes[idx];
-                let ratio = (target[k] * n.nat_w as i64).checked_div(n.nat_h as i64);
-                nat[k] =
+                let ratio = (target as i64 * n.nat_w as i64).checked_div(n.nat_h as i64);
+                let nat =
                     if let (true, Some(w)) = (vert && n.kind == Kind::Image && n.picture, ratio) {
                         w as i32
                     } else if vert {
-                        self.fit_w(idx, cross.saturating_sub(cs + ce))
+                        self.fit_w(wk, idx, cross.saturating_sub(cs + ce))
                     } else {
-                        self.hfw(idx, target[k] as i32)
+                        self.hfw(wk, idx, target)
                     };
-                let (_, c) = cross_place(Align::Start, &x, be, nat[k], 0, cross, cs, ce, def);
+                it.nat.set(nat);
+                let (_, c) = cross_place(Align::Start, &x, be, nat, 0, cross, cs, ce, def);
                 most = most.max(c + cs + ce);
                 if !vert && self.nodes[idx].align == Align::Baseline {
-                    let base = cs + self.first_base(idx, target[k] as i32, c);
+                    let base = cs + self.first_base(wk, idx, target, c);
                     up = up.max(base);
                     down = down.max(c + cs + ce - base);
                 }
             }
-            size[l] = most.max(up + down);
-            asc[l] = up;
-            sum += size[l] as i64 + gap;
+            let size = most.max(up + down);
+            items[l].size.set(size);
+            items[l].asc.set(up);
+            sum += size as i64 + gap;
             a = b;
         }
         sum.max(0)
@@ -3675,13 +3773,13 @@ impl Tree {
     /// How far below the top of item `i`'s border box, `w` by `h`, its
     /// first baseline is: its content's, else its bottom edge (CSS flexbox
     /// 8.5).
-    fn first_base(&self, i: usize, w: i32, h: i32) -> i32 {
-        self.baseline(i, w, h, false).unwrap_or(h)
+    fn first_base(&self, wk: &Work, i: usize, w: i32, h: i32) -> i32 {
+        self.baseline(wk, i, w, h, false).unwrap_or(h)
     }
 
     /// Place a row's or column's children as CSS flex lines; returns the
     /// main-axis extent of what was placed, margins and gaps included.
-    fn place_axis(&mut self, i: usize) -> i32 {
+    fn place_axis(&mut self, wk: &Work, i: usize) -> i32 {
         if let Some(win) = self.win(i) {
             return self.place_window_line(i, win, self.nodes[i].kind == Kind::Column);
         }
@@ -3695,38 +3793,22 @@ impl Tree {
             (content.y, content.h)
         };
         let gap = parent.gap.max(0) as i64;
-        let mut ids = Arr([0u16; MAX_FLEX]);
-        let mut target = Arr([0i64; MAX_FLEX]);
-        let mut ends = Arr([0u16; MAX_FLEX]);
-        let lines = self.flex_line(i, content, &mut ids, &mut target, &mut ends);
         // A row's cross size is its height.
         let def = vert || self.definite_h(i);
-        let mut nat = [0i32; MAX_FLEX];
-        let mut size = [0i32; MAX_FLEX];
-        let mut asc = [0i32; MAX_FLEX];
-        let sum = self.line_cross(
-            vert,
-            cross,
-            def,
-            gap,
-            (&ids, &target, &ends),
-            lines,
-            &mut nat,
-            (&mut size, &mut asc),
-        );
+        let (lines, sum) = self.flex_lines(wk, i, content, def);
         // A single line is as wide across as the container; lines share
         // what they leave by `align-content`, `stretch` growing each alike
         // (CSS flexbox 9.4 step 15, 9.6 step 13).
         let mut free = 0i64;
         if parent.flow & (FLOW_WRAP | FLOW_WRAP_REVERSE) == 0 {
-            size[0] = cross;
+            wk.items[0].size.set(cross);
         } else {
             free = cross as i64 - sum;
             if parent.content == JC_STRETCH && free > 0 {
                 let n = (lines as i64).max(1);
-                for (l, s) in size.iter_mut().enumerate().take(lines) {
-                    let l64 = l as i64;
-                    *s += (free * (l64 + 1) / n - free * l64 / n) as i32;
+                for (l, t) in (0i64..).zip(&wk.items[..lines]) {
+                    let more = free * (l + 1) / n - free * l / n;
+                    t.size.set(t.size.get() + more as i32);
                 }
                 free = 0;
             }
@@ -3740,8 +3822,8 @@ impl Tree {
         let main = if vert { content.h } else { content.w } as i64;
         let (mut a, mut at, mut extent) = (0usize, cross0 as i64, 0i64);
         for l in 0..lines {
-            let b = ends[l] as usize;
-            let line = size[l];
+            let FlexItem { end, size, asc, .. } = &wk.items[l];
+            let (b, line, asc) = (end.get() as usize, size.get(), asc.get());
             let mut band = at + spread(parent.content, free, l, lines);
             at += line as i64 + gap;
             if parent.flow & FLOW_WRAP_REVERSE != 0 {
@@ -3750,10 +3832,9 @@ impl Tree {
             // Auto margins along the axis share what the items leave
             // (CSS flexbox 8.1), else `justify-content` places them (§8.2).
             let (mut used, mut autos) = (gap * (b - a - 1) as i64, 0i64);
-            for k in a..b {
-                let x = self.ext_of(ids[k] as usize);
-                let m = x.margin;
-                used += target[k] + if vert { m[0] + m[2] } else { m[3] + m[1] } as i64;
+            for t in &wk.items[a..b] {
+                let x = self.ext_of(t.id.get() as usize);
+                used += (t.target.get() + t.outer.get()) as i64;
                 autos += (x.margin_auto & sb != 0) as i64 + (x.margin_auto & eb != 0) as i64;
             }
             let room = main - used;
@@ -3767,7 +3848,10 @@ impl Tree {
             let mut pos = 0i64;
             let mut lead = 0i64;
             for k in a..b {
-                let idx = ids[k] as usize;
+                let FlexItem {
+                    id, target, nat, ..
+                } = &wk.items[k];
+                let (idx, target, nat) = (id.get() as usize, target.get(), nat.get());
                 let ch = self.nodes[idx];
                 let x = self.ext_of(idx);
                 let m = x.margin;
@@ -3795,9 +3879,9 @@ impl Tree {
                 // container's, fit-content again in the line; the height
                 // stays (csswg-drafts#11784, as the reference browser).
                 let fit = if vert && line != cross {
-                    self.fit_w(idx, line.saturating_sub(cs + ce))
+                    self.fit_w(wk, idx, line.saturating_sub(cs + ce))
                 } else {
-                    nat[k]
+                    nat
                 };
                 let (mut off, csize) =
                     cross_place(align, &x, be_cross, fit, band as i32, line, cs, ce, def);
@@ -3807,7 +3891,7 @@ impl Tree {
                     off = band as i32 + line - ce - csize;
                 }
                 if align == Align::Baseline && !vert {
-                    off = band as i32 + asc[l] - self.first_base(idx, target[k] as i32, csize);
+                    off = band as i32 + asc - self.first_base(wk, idx, target, csize);
                 }
                 // Auto margins across an item past its line are zero at the
                 // start side, the other takes the rest (CSS Flexbox §9.6).
@@ -3819,7 +3903,7 @@ impl Tree {
                     pos += share;
                 }
                 lead = spread(parent.justify, room, k - a, b - a);
-                let ext = target[k];
+                let ext = target as i64;
                 let start = if rev {
                     main - pos - lead - ext
                 } else {
@@ -3991,18 +4075,18 @@ impl Tree {
         rows * (cell_h + gap) - gap
     }
 
-    /// Node `i`'s height (border box) when it is `w` fx wide (border box):
-    /// its content's, which for text and anything holding it depends on
+    /// Node `i`'s height (border box) when it is `w` fx wide (border box),
+    /// from its children's (`hfw`): its content's, which for text and anything holding it depends on
     /// the width. A column stacks its items at their own heights, a row
     /// resolves its flex line at that width and takes its tallest item.
-    pub(crate) fn hfw(&self, i: usize, w: i32) -> i32 {
+    fn height_of(&self, wk: &Work, i: usize, w: i32) -> i32 {
         let n = &self.nodes[i];
         let e = self.ext_of(i).inner();
         let cw = (w - e[1] - e[3]).max(0);
         let h = match n.kind {
-            Kind::Text => self.text_height(i, cw),
+            Kind::Text => self.text_height(wk, i, cw),
             Kind::Box | Kind::Run | Kind::RowGroup | Kind::TableRow => 0,
-            Kind::Table => self.table_grid(i, Some(cw), false).2,
+            Kind::Table => self.table_grid(wk, i, Some(cw), false).2,
             // A picture at another width than its own: as tall as its
             // ratio makes it (CSS flexbox 9.4 step 7, a flex item's
             // hypothetical cross size through its aspect ratio).
@@ -4011,7 +4095,7 @@ impl Tree {
             }
             Kind::Image => return n.nat_h,
             Kind::Grid => self.grid_height(i, cw),
-            Kind::Block => self.block_flow(i, cw, None).0,
+            Kind::Block => self.block_flow(wk, i, cw).0,
             Kind::Stack | Kind::Column => {
                 let stack = n.kind == Kind::Stack;
                 let gap = if stack { 0 } else { n.gap.max(0) };
@@ -4030,11 +4114,11 @@ impl Tree {
                     let width = if stack {
                         cw - m[1] - m[3]
                     } else {
-                        let fit = self.fit_w(ci, cw - m[3] - m[1]);
+                        let fit = self.fit_w(wk, ci, cw - m[3] - m[1]);
                         cross_place(ch.align, &x, bw, fit, 0, cw, m[3], m[1], true).1
                     };
                     let hh = if stack {
-                        self.hfw(ci, width)
+                        self.hfw(wk, ci, width)
                             .min(x.max_main.fixed().map_or(i32::MAX, |v| bh.of(v)))
                             .max(x.min_main.fixed().map_or(0, |v| bh.of(v)))
                     } else {
@@ -4043,9 +4127,9 @@ impl Tree {
                         // flexbox 9.2 step 3). Its content's matters unless
                         // it has a height and no basis.
                         let sized = ch.basis == Size::AUTO && ch.size.fixed().is_some();
-                        let nat = if sized { 0 } else { self.hfw(ci, width) };
-                        let (b, l, h) = self.flex_base(ci, true, 0, false, nat);
-                        clamp(b, l, h) as i32
+                        let nat = if sized { 0 } else { self.hfw(wk, ci, width) };
+                        let (b, l, h) = self.flex_base(wk, ci, true, 0, false, nat);
+                        clamp(b, l, h)
                     };
                     let outer = hh + m[0] + m[2];
                     sum += outer;
@@ -4061,29 +4145,11 @@ impl Tree {
             // Its lines resolved at that width, each as tall as its
             // tallest item.
             Kind::Row => {
-                let mut ids = Arr([0u16; MAX_FLEX]);
-                let mut target = Arr([0i64; MAX_FLEX]);
-                let mut ends = Arr([0u16; MAX_FLEX]);
                 let content = Rect {
-                    x: 0,
-                    y: 0,
                     w: cw,
-                    h: 0,
+                    ..Rect::ZERO
                 };
-                let lines = self.flex_line(i, content, &mut ids, &mut target, &mut ends);
-                let mut nat = [0i32; MAX_FLEX];
-                let mut size = [0i32; MAX_FLEX];
-                let mut asc = [0i32; MAX_FLEX];
-                self.line_cross(
-                    false,
-                    0,
-                    false,
-                    n.gap.max(0) as i64,
-                    (&ids, &target, &ends),
-                    lines,
-                    &mut nat,
-                    (&mut size, &mut asc),
-                ) as i32
+                self.flex_lines(wk, i, content, false).1 as i32
             }
         };
         // A height `aspect-ratio` gives (`block.rs`).
@@ -4093,8 +4159,8 @@ impl Tree {
     /// Node `i`'s shrink-to-fit width (border box) in `avail` (CSS 2.2
     /// §10.3.5): its max-content width, but no wider than `avail` unless
     /// its min-content width is.
-    pub(super) fn fit_w(&self, i: usize, avail: i32) -> i32 {
-        self.nodes[i].nat_w.min(avail.max(self.min_w(i)))
+    pub(super) fn fit_w(&self, wk: &Work, i: usize, avail: i32) -> i32 {
+        self.nodes[i].nat_w.min(avail.max(self.min_w(wk, i)))
     }
 
     /// Image `i`'s width as a flex row's item: the width its ratio gives
@@ -4116,17 +4182,17 @@ impl Tree {
             .map_or(n.nat_w, |w| w as i32)
     }
 
-    /// Node `i`'s min-content width (border box): what it needs with every
-    /// line broken at every opportunity.
-    fn min_w(&self, i: usize) -> i32 {
+    /// Node `i`'s min-content width (border box), from its children's
+    /// (`min_w`).
+    fn min_of(&self, wk: &Work, i: usize) -> i32 {
         let n = &self.nodes[i];
         let e = self.ext_of(i).inner();
         let eh = e[1] + e[3];
         let w = match n.kind {
-            Kind::Text => self.text_width(i, true),
+            Kind::Text => self.text_width(wk, i, true),
             Kind::Box | Kind::Run | Kind::RowGroup | Kind::TableRow => 0,
             // Its columns at their least.
-            Kind::Table => self.table_grid(i, Some(0), false).1,
+            Kind::Table => self.table_grid(wk, i, Some(0), true).1,
             Kind::Image if n.parent != NONE && self.nodes[n.parent as usize].kind == Kind::Row => {
                 return self.row_img_w(i, None)
             }
@@ -4165,7 +4231,7 @@ impl Tree {
                         // its size with no width to fill.
                         None if (image && self.compressible(ci)) || item => bw.floor,
                         None if image => self.replaced(ci, None).0,
-                        None => self.min_w(ci),
+                        None => self.min_w(wk, ci),
                     };
                     // Within its px limits, as a contribution is.
                     let (lo, hi) = if row {
@@ -4237,7 +4303,7 @@ impl Tree {
     /// layout is in CSS pixels, the draw list in device pixels, so every
     /// box is scaled by `k` (eighths, `draw::dev`) and text drawn from the
     /// strike for its size at `k`.
-    pub fn paint(&self, list: &mut DrawList, k: i32) {
+    pub fn paint(&self, wk: &Work, list: &mut DrawList, k: i32) {
         #[cfg(not(feature = "panel"))]
         {
             list.now = self.now;
@@ -4263,7 +4329,7 @@ impl Tree {
                         break;
                     }
                     nheld -= 1;
-                    self.paint_text(h as usize, list, k, &mut held[nheld].1, NO_ATOM);
+                    self.paint_text(wk, h as usize, list, k, &mut held[nheld].1, NO_ATOM);
                 } else if nopen > 0 && (entry == NONE || !self.within(i, g as usize)) {
                     nopen -= 1;
                     for _ in 0..open[nopen].1 {
@@ -4284,7 +4350,7 @@ impl Tree {
                     p = self.nodes[p as usize].parent;
                 }
                 if p == held[nheld - 1].0 {
-                    self.paint_text(p as usize, list, k, &mut held[nheld - 1].1, i);
+                    self.paint_text(wk, p as usize, list, k, &mut held[nheld - 1].1, i);
                 }
             }
             let n = &self.nodes[i];
@@ -4509,12 +4575,18 @@ const NO_ATOM: usize = usize::MAX;
 /// compiler refuses them).
 const MAX_OPEN: usize = 8;
 
-/// Append `v` to a paint order, while there is room.
-fn push(order: &mut Arr<u16, ORDER>, out: &mut usize, v: u16) {
-    if *out < ORDER {
-        order[*out] = v;
-        *out += 1;
-    }
+/// What the paint-order walk (`Tree::stack_order`) does next.
+#[derive(Clone, Copy)]
+enum Paint {
+    /// A stacking context's child contexts below its flow (above it,
+    /// `true`) after the one given.
+    Around(usize, bool, u16),
+    /// A box's flow, its content (`true`) after its boxes, from the node
+    /// given.
+    Flow(usize, bool, usize),
+    /// A context's positioned boxes and contexts at 0, from the node
+    /// given.
+    Level(usize, usize),
 }
 
 /// One axis of an absolutely positioned box: its size and where it
@@ -4607,10 +4679,6 @@ fn grid_tracks(g: &Node, w: i32, count: i32) -> (i32, i64, i32) {
 }
 
 /// A node's id from its index (the tree never holds more than `NONE`).
-fn c_id(i: usize) -> u16 {
-    i as u16
-}
-
 /// What `justify-content` or `align-content` `mode` puts before item or
 /// line `k` of `n` from `free` space (CSS Box Alignment 3 §5.1): the
 /// `space-*` values fall back to the start when there is none to share
@@ -4627,7 +4695,7 @@ fn spread(mode: u8, free: i64, k: usize, n: usize) -> i64 {
     }
 }
 
-fn clamp(v: i64, lo: i64, hi: i64) -> i64 {
+fn clamp(v: i32, lo: i32, hi: i32) -> i32 {
     // CSS: the minimum wins over the maximum.
     v.min(hi).max(lo)
 }
@@ -5267,6 +5335,7 @@ impl Tree {
     /// between them under a band of that colour. Within its clip.
     pub fn paint_caret(
         &self,
+        wk: &Work,
         list: &mut DrawList,
         id: u16,
         caret: Option<u32>,
@@ -5280,7 +5349,7 @@ impl Tree {
         let n = &self.nodes[i];
         let content = self.content_box(i);
         let end = self.item_count(i);
-        let at = |c: u32| content.x + self.pen_before(i, c.min(end));
+        let at = |c: u32| content.x + self.pen_before(wk, i, c.min(end));
         let clip = n.clip_rect.scaled(k).snapped();
         let c = caret.unwrap_or(end);
         if let Some(a) = anchor.filter(|&a| a != c) {

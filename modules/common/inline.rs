@@ -40,13 +40,12 @@ use super::super::shape::segment::{self, Presentation};
 use super::super::shape::{self, Face, Features, Script};
 #[cfg(not(feature = "panel"))]
 use super::block::Wrap;
-#[cfg(not(feature = "panel"))]
 use core::cell::Cell;
 // The code point at a byte: the one UTF-8 decoder (`shape::utf8`).
 use super::super::shape::utf8 as decode;
 use super::{
-    cross_place, paint_border, spread, Align, Ext, Ix, Kind, Node, Size, TextAlign, Tree,
-    DIR_LEVELS, DIR_RESOLVED, DIR_RTL, MAX_FLEX, NONE, NO_EXT, PAGED,
+    cross_place, paint_border, spread, Align, Ext, Ix, Kind, Node, Size, TextAlign, Tree, Work,
+    DIR_LEVELS, DIR_RESOLVED, DIR_RTL, MAX_FLEX, NONE, NO_ATOM, NO_EXT, PAGED,
 };
 
 /// UAX #14, which the line break rule (`opportunity`) applies.
@@ -144,6 +143,29 @@ pub struct Text {
 /// holds; a longer one is laid out left to right, and the compiler refuses
 /// static text that would need it.
 pub const BIDI_MAX: usize = if MAX_SHAPED < 1024 { 64 } else { 512 };
+
+/// A line's items in visual order (UAX #9 L2), as last worked out: their
+/// indexes from its start and, where `Tree::bidi_order` places inline
+/// boxes' edges among them, each one's advance and the order of all.
+pub(super) struct Bidi {
+    order: Arr<Cell<u16>, BIDI_MAX>,
+    #[cfg(not(feature = "panel"))]
+    w: Arr<Cell<i32>, BIDI_MAX>,
+    #[cfg(not(feature = "panel"))]
+    keys: Arr<Cell<u32>, BIDI_MAX>,
+}
+
+impl Bidi {
+    pub const fn new() -> Bidi {
+        Bidi {
+            order: Arr([const { Cell::new(0) }; BIDI_MAX]),
+            #[cfg(not(feature = "panel"))]
+            w: Arr([const { Cell::new(0) }; BIDI_MAX]),
+            #[cfg(not(feature = "panel"))]
+            keys: Arr([const { Cell::new(0) }; BIDI_MAX]),
+        }
+    }
+}
 
 impl Text {
     /// The entries it holds: items or glyphs, whichever are more.
@@ -381,9 +403,11 @@ struct Breaker<'t> {
     /// the start of a line to lay again (0 for none), the line's top,
     /// where its band starts and how far it was moved down.
     #[cfg(not(feature = "panel"))]
-    fl: Option<Wrap>,
+    fl: Option<&'t Wrap>,
     #[cfg(not(feature = "panel"))]
     t: &'t Tree,
+    #[cfg(not(feature = "panel"))]
+    wk: &'t Work,
     #[cfg(feature = "panel")]
     t: core::marker::PhantomData<&'t Tree>,
     #[cfg(not(feature = "panel"))]
@@ -416,14 +440,15 @@ impl Breaker<'_> {
             if self.t.nodes[self.root].dir & DIR_RTL != 0 {
                 l.x += self.neg;
             }
-            if let Some(v) = &self.fl {
+            if let Some(v) = self.fl {
+                let (vw, ox, oy) = v.at.get();
                 // The band across the line's height: narrower, the line
                 // is laid again in it (its edges never move out).
-                let (a, b) = self.t.line_reach(self.root, &l, v.w);
+                let (a, b) = self.t.line_reach(self.wk, self.root, &l, vw);
                 self.hc = self.hc.max(a + b);
-                let (lo, hi, _, _) = v.fl.band(v.oy + self.y, self.hc, v.ox, v.ox + v.w);
-                let lo = (lo - v.ox).max(self.bx);
-                let w = (hi - v.ox).min(self.bx + self.max + self.neg) - lo;
+                let (lo, hi, _, _) = v.fl.band(oy + self.y, self.hc, ox, ox + vw);
+                let lo = (lo - ox).max(self.bx);
+                let w = (hi - ox).min(self.bx + self.max + self.neg) - lo;
                 if lo > self.bx || w < self.max && self.max > 0 {
                     (self.bx, self.max, self.neg) = (lo, w.max(0), w.min(0));
                     self.redo = l.start + 1;
@@ -446,9 +471,10 @@ impl Breaker<'_> {
     /// where it starts and how wide it is.
     #[cfg(not(feature = "panel"))]
     fn band(&mut self) {
-        if let Some(v) = &self.fl {
-            let (l, r, _, _) = v.fl.band(v.oy + self.y, self.hc, v.ox, v.ox + v.w);
-            (self.bx, self.max, self.neg) = (l - v.ox, (r - l).max(0), (r - l).min(0));
+        if let Some(v) = self.fl {
+            let (w, ox, oy) = v.at.get();
+            let (l, r, _, _) = v.fl.band(oy + self.y, self.hc, ox, ox + w);
+            (self.bx, self.max, self.neg) = (l - ox, (r - l).max(0), (r - l).min(0));
         }
     }
 
@@ -459,12 +485,13 @@ impl Breaker<'_> {
     #[cfg(not(feature = "panel"))]
     fn drop_down(&mut self, need: i32) {
         while need > self.max && self.redo == 0 {
-            let Some(v) = &self.fl else { return };
-            let (_, _, next, any) = v.fl.band(v.oy + self.y, self.hc, v.ox, v.ox + v.w);
+            let Some(v) = self.fl else { return };
+            let (w, ox, oy) = v.at.get();
+            let (_, _, next, any) = v.fl.band(oy + self.y, self.hc, ox, ox + w);
             if !any {
                 return;
             }
-            let d = next - v.oy - self.y;
+            let d = next - oy - self.y;
             self.y += d;
             self.dy += d;
             self.hc = 0;
@@ -1281,10 +1308,11 @@ impl Tree {
 
     /// Item `k`'s advance on a line `w` fx wide (an atomic inline's
     /// depends on it).
-    fn advance(&self, root: usize, k: u32, w: i32) -> i32 {
+    fn advance(&self, wk: &Work, root: usize, k: u32, w: i32) -> i32 {
         let c = self.item(root, k);
         if c.item == Item::Atom {
-            return self.atom(c.node as usize, w).0;
+            let m = self.ext_of(c.node as usize).margin;
+            return self.atom_box(wk, c.node as usize, w).0 + m[1] + m[3];
         }
         self.shaped.adv[self.nodes[root].item0 as usize + k as usize]
     }
@@ -1299,8 +1327,21 @@ impl Tree {
     /// white space hanging at the line's end reaches no further than `w`
     /// from the line's start, whatever the alignment (as the reference browser collapses
     /// what would overflow; CSS Text 3 §4.1.3 allows it).
-    fn advance_on(&self, root: usize, l: &Line, idx: u32, at: i32, off: i32, w: i32) -> i32 {
-        let adv = self.advance_at(root, idx, at, w);
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "an item, its line and where the pen is on it"
+    )]
+    fn advance_on(
+        &self,
+        wk: &Work,
+        root: usize,
+        l: &Line,
+        idx: u32,
+        at: i32,
+        off: i32,
+        w: i32,
+    ) -> i32 {
+        let adv = self.advance_at(wk, root, idx, at, w);
         if self.trimmed(root, l, idx) {
             0
         } else if idx < l.hang
@@ -1363,11 +1404,11 @@ impl Tree {
     /// The pen's offset (fx, from the start of the line) before item `k`
     /// of text block `root`, along its first line: where a caret at that
     /// character stands in a one-line field. Past its items, its end.
-    pub fn pen_before(&self, root: usize, k: u32) -> i32 {
+    pub fn pen_before(&self, wk: &Work, root: usize, k: u32) -> i32 {
         let n = self.nodes[root].nitems as u32;
         let mut pos = 0;
         for idx in 0..k.min(n) {
-            pos += self.advance_at(root, idx, pos, i32::MAX);
+            pos += self.advance_at(wk, root, idx, pos, i32::MAX);
         }
         pos
     }
@@ -1377,8 +1418,8 @@ impl Tree {
         self.nodes[root].nitems as u32
     }
 
-    fn advance_at(&self, root: usize, k: u32, at: i32, w: i32) -> i32 {
-        let adv = self.advance(root, k, w);
+    fn advance_at(&self, wk: &Work, root: usize, k: u32, at: i32, w: i32) -> i32 {
+        let adv = self.advance(wk, root, k, w);
         if self.item(root, k).item != Item::Tab {
             return adv;
         }
@@ -1407,13 +1448,13 @@ impl Tree {
     /// and the white space at its end hangs. Text that may not wrap, or a
     /// segment longer than the line, overflows it. Returns the number of
     /// lines.
-    pub fn lines(&self, root: usize, w: i32, mut f: impl FnMut(Line)) -> u32 {
-        let mut b = self.breaker(root, w);
+    pub fn lines(&self, wk: &Work, root: usize, w: i32, mut f: impl FnMut(Line)) -> u32 {
+        let mut b = self.breaker(wk, root, w);
         let mut lines = 0u32;
         // One step past the last item: the end.
         let mut idx = 0;
         while idx <= self.nodes[root].nitems as u32 {
-            self.break_step(root, &mut b, idx);
+            self.break_step(wk, root, &mut b, idx);
             for &l in &b.out[..b.nout] {
                 lines += 1;
                 f(l);
@@ -1431,9 +1472,11 @@ impl Tree {
     /// The breaker `lines` starts block `root` with at width `w`: apart
     /// from it, so it is built by one copy, not one for each caller's `f`.
     #[inline(never)]
-    fn breaker(&self, root: usize, w: i32) -> Breaker<'_> {
+    fn breaker<'a>(&'a self, wk: &'a Work, root: usize, w: i32) -> Breaker<'a> {
         let node = &self.nodes[root];
         let lb = node.line_break;
+        #[cfg(feature = "panel")]
+        let _ = wk;
         #[allow(unused_mut, reason = "a panel has no float bands to find")]
         let mut b = Breaker {
             wrap: node.white_space.wraps(),
@@ -1470,10 +1513,11 @@ impl Tree {
             fl: self
                 .wraps
                 .iter()
-                .map(Cell::get)
-                .find(|v| v.node == root as u16 && v.w == w),
+                .find(|v| v.node.get() == root as u16 && v.at.get().0 == w),
             #[cfg(not(feature = "panel"))]
             t: self,
+            #[cfg(not(feature = "panel"))]
+            wk,
             #[cfg(feature = "panel")]
             t: core::marker::PhantomData,
             #[cfg(not(feature = "panel"))]
@@ -1500,7 +1544,7 @@ impl Tree {
     /// end), leaving the lines it ends in `b.out`. Apart from `lines`, so
     /// the breaker is built once, not for each caller's `f`.
     #[inline(never)]
-    fn break_step(&self, root: usize, b: &mut Breaker, idx: u32) {
+    fn break_step(&self, wk: &Work, root: usize, b: &mut Breaker, idx: u32) {
         b.nout = 0;
         let count = self.nodes[root].nitems as u32;
         if idx >= count {
@@ -1519,10 +1563,10 @@ impl Tree {
         // An atomic inline is sized against the block's width, not the
         // band floats leave (the reference engine's inline-block shrink-to-fit).
         #[cfg(not(feature = "panel"))]
-        let full = b.fl.as_ref().map_or(b.max, |v| v.w);
+        let full = b.fl.map_or(b.max, |v| v.at.get().0);
         #[cfg(feature = "panel")]
         let full = b.max;
-        let adv = self.advance(root, idx, full);
+        let adv = self.advance(wk, root, idx, full);
         match self.item(root, idx).item {
             // U+3000 hangs at a line's end as white space does, unless
             // `break-spaces` makes it content; starting a line it is
@@ -1602,7 +1646,7 @@ impl Tree {
                         + b.seg
                         + b.trail
                         + b.tedge;
-                    self.advance_at(root, idx, at, b.max)
+                    self.advance_at(wk, root, idx, at, b.max)
                 } else {
                     adv
                 };
@@ -1761,7 +1805,15 @@ impl Tree {
     /// start side (its own direction's) of its first fragment on the line,
     /// if it starts there, and its end edge on the far side of its last.
     /// `Item::Edge(true)` is a box's left edge (its start, left to right).
-    fn walk(&self, root: usize, l: &Line, end: u32, x0: i32, mut f: impl FnMut(u32, Ch, i32, i32)) {
+    fn walk(
+        &self,
+        wk: &Work,
+        root: usize,
+        l: &Line,
+        end: u32,
+        x0: i32,
+        mut f: impl FnMut(u32, Ch, i32, i32),
+    ) {
         let end = end.min(self.nodes[root].nitems as u32);
         let mut x = x0;
         // A panel places a resolved block's items in logical order (its
@@ -1769,10 +1821,10 @@ impl Tree {
         // draws its glyphs reordered (`paint_bidi`).
         #[cfg(not(feature = "panel"))]
         if self.nodes[root].dir & DIR_RESOLVED != 0 {
-            let mut out = [(0u32, 0i32); BIDI_MAX];
-            let k = self.bidi_order(root, l, end, x0, &mut out);
-            for &(key, w) in fixed::at(&out, ..k) {
+            let k = self.bidi_order(wk, root, l, end, x0);
+            for key in self.bidi.keys[..k].iter().map(Cell::get) {
                 let idx = l.start + (key & 0x3FF);
+                let w = self.bidi.w[(key & 0x3FF) as usize].get();
                 let mut c = self.item(root, idx);
                 if let Item::Edge(_) = c.item {
                     c.item = Item::Edge(key >> 31 != 0);
@@ -1784,36 +1836,30 @@ impl Tree {
         }
         let content = self.content_box(root);
         for idx in l.start..end {
-            let w = self.advance_on(root, l, idx, x - content.x, x0 - content.x, content.w);
+            let w = self.advance_on(wk, root, l, idx, x - content.x, x0 - content.x, content.w);
             f(idx, self.item(root, idx), x, x + w);
             x += w;
         }
     }
 
     /// `walk`'s visual order for a line of a resolved block: each item
-    /// (its index from the line's start; bit 31 an edge on the left) with
-    /// its advance. Out of line: `walk` is inlined at each of its uses.
+    /// (its index from the line's start; bit 31 an edge on the left) in
+    /// `Bidi::keys`, its advance in `Bidi::w`. Out of line: `walk` is
+    /// inlined at each of its uses.
     #[inline(never)]
     #[cfg(not(feature = "panel"))]
-    fn bidi_order(
-        &self,
-        root: usize,
-        l: &Line,
-        end: u32,
-        x0: i32,
-        out: &mut [(u32, i32); BIDI_MAX],
-    ) -> usize {
+    fn bidi_order(&self, wk: &Work, root: usize, l: &Line, end: u32, x0: i32) -> usize {
         let content = self.content_box(root);
         let adv = |idx: u32, at: i32| {
-            self.advance_on(root, l, idx, at - content.x, x0 - content.x, content.w)
+            self.advance_on(wk, root, l, idx, at - content.x, x0 - content.x, content.w)
         };
         let mut x = x0;
         let n = ((end - l.start) as usize).min(BIDI_MAX);
         let item = |i: usize| self.item(root, l.start + i as u32);
-        let mut w = Arr([0i32; BIDI_MAX]);
-        for (i, v) in w[..n].iter_mut().enumerate() {
-            *v = adv(l.start + i as u32, x);
-            x += *v;
+        let Bidi { order, w, keys } = &self.bidi;
+        for (i, v) in w[..n].iter().enumerate() {
+            v.set(adv(l.start + i as u32, x));
+            x += v.get();
         }
         // L1: white space ending the line is at the paragraph's level.
         let mut tail = n;
@@ -1826,11 +1872,10 @@ impl Tree {
             _ if i >= tail => para,
             _ => bare(item(i).level),
         };
-        let mut order = Arr([0u16; BIDI_MAX]);
-        let m = shape::bidi::reorder(n, lv, &mut order);
-        let mut keys = Arr([0u32; BIDI_MAX]);
-        for (j, &i) in order[..m].iter().enumerate() {
-            keys[j] = (j as u32) << 16 | 1 << 14 | i as u32;
+        let m = shape::bidi::reorder(n, lv, &order.0);
+        let order = &order[..m];
+        for (j, (i, key)) in order.iter().zip(&keys.0).enumerate() {
+            key.set((j as u32) << 16 | 1 << 14 | i.get() as u32);
         }
         let mut k = m;
         // The boxes' edges, beside their first and last items: each box's
@@ -1838,10 +1883,11 @@ impl Tree {
         // By node (`run_slot`).
         let (mut lo, mut hi) = ([u16::MAX; MAX_RUNS], [0u16; MAX_RUNS]);
         let (mut ids, mut nb) = (Arr([0u16; MAX_RUNS]), 0);
-        for (j, &i) in order[..m].iter().enumerate() {
-            let mut b = item(i as usize).node as usize;
+        for (j, i) in order.iter().enumerate() {
+            let i = i.get() as usize;
+            let mut b = item(i).node as usize;
             // A space trimmed before closing edges is nowhere on the line.
-            if item(i as usize).item == Item::Space && w[i as usize] == 0 {
+            if item(i).item == Item::Space && w[i].get() == 0 {
                 b = root;
             }
             while b > root {
@@ -1880,35 +1926,33 @@ impl Tree {
                 // A box with nothing drawn on the line: after the item
                 // drawn before it, on that item's end side.
                 _ => {
-                    let at = |p: usize| order[..m].iter().position(|&o| o as usize == p);
+                    let at = |p: usize| order.iter().position(|o| o.get() as usize == p);
                     match (0..i).rev().find_map(|p| at(p).map(|j| (j, lv(p) & 1))) {
                         Some((j, odd)) => (j as u16, 2 - 2 * odd as u32, 0),
                         None => (0, 0, 0),
                     }
                 }
             };
-            keys[k] = (j as u32) << 16 | side << 14 | sub << 10 | i as u32;
+            keys[k].set((j as u32) << 16 | side << 14 | sub << 10 | i as u32);
             k += 1;
         }
         // The items are in order; each edge goes in (no `sort`: a PIC
         // module links no slice sort).
         for a in m..k {
-            let v = keys[a];
             let mut b = a;
-            while b > 0 && keys[b - 1] > v {
-                keys[b] = keys[b - 1];
+            while b > 0 && keys[b - 1] > keys[b] {
+                keys[b - 1].swap(&keys[b]);
                 b -= 1;
             }
-            keys[b] = v;
         }
-        for (o, &key) in out.iter_mut().zip(&keys[..k]) {
-            let i = (key & 0x3FF) as usize;
-            let c = item(i);
+        for key in &keys[..k] {
+            let i = key.get() & 0x3FF;
+            let c = item(i as usize);
             let left = match c.item {
                 Item::Edge(open) => open != (self.nodes[c.node as usize].dir & DIR_RTL != 0),
                 _ => false,
             };
-            *o = (i as u32 | (left as u32) << 31, w[i]);
+            key.set(i | (left as u32) << 31);
         }
         k
     }
@@ -1940,7 +1984,7 @@ impl Tree {
     /// a box at its top (`vertical-align: top`, `Align::Start`) or bottom
     /// (`End`) needs, down or up. The boxes a `<br>` ending it is in are
     /// on it.
-    fn line_reach(&self, root: usize, l: &Line, w: i32) -> (i32, i32) {
+    fn line_reach(&self, wk: &Work, root: usize, l: &Line, w: i32) -> (i32, i32) {
         let (mut above, mut below) = self.reach(root);
         let (mut top, mut bottom) = (0, 0);
         let mut last = NONE;
@@ -1953,7 +1997,7 @@ impl Tree {
             last = c.node;
             let mut n = c.node as usize;
             if c.item == Item::Atom {
-                let (_, _, _, asc, desc) = self.atom(n, w);
+                let (_, _, _, asc, desc) = self.atom(wk, n, w);
                 match self.nodes[n].align {
                     Align::Start => top = top.max(asc + desc),
                     Align::End => bottom = bottom.max(asc + desc),
@@ -1996,10 +2040,9 @@ impl Tree {
     /// (`vertical-align`, `Align::Start` or `End`), its own reach from
     /// there; else on it, less what a length raises it.
     fn lift(&self, n: usize, above: i32, below: i32) -> i32 {
-        let (a, b) = self.reach(n);
         match (self.nodes[n].kind, self.nodes[n].align) {
-            (Kind::Run, Align::Start) => a - above,
-            (Kind::Run, Align::End) => below - b,
+            (Kind::Run, Align::Start) => self.reach(n).0 - above,
+            (Kind::Run, Align::End) => below - self.reach(n).1,
             (Kind::Run, _) => -self.raise(n),
             _ => 0,
         }
@@ -2023,10 +2066,10 @@ impl Tree {
     }
 
     /// Block `root`'s content height at content width `w`.
-    pub fn text_height(&self, root: usize, w: i32) -> i32 {
+    pub fn text_height(&self, wk: &Work, root: usize, w: i32) -> i32 {
         let mut h = 0;
-        self.lines(root, w, |l| {
-            let (a, b) = self.line_reach(root, &l, w);
+        self.lines(wk, root, w, |l| {
+            let (a, b) = self.line_reach(wk, root, &l, w);
             h += l.dy + a + b;
         });
         h
@@ -2035,9 +2078,9 @@ impl Tree {
     /// Block `root`'s min-content width (`min`: its longest unbreakable
     /// piece) or max-content width (its longest line between forced
     /// breaks).
-    pub fn text_width(&self, root: usize, min: bool) -> i32 {
+    pub fn text_width(&self, wk: &Work, root: usize, min: bool) -> i32 {
         let mut most = 0;
-        self.lines(root, if min { -1 } else { i32::MAX }, |l| {
+        self.lines(wk, root, if min { -1 } else { i32::MAX }, |l| {
             most = most.max(l.width)
         });
         most
@@ -2046,7 +2089,7 @@ impl Tree {
     /// Lay out block `root`'s runs: each run's box is the union of its
     /// fragments' content areas over the lines (an empty run's, a point at
     /// the start of the block's first line).
-    pub(super) fn place_runs(&mut self, root: usize) {
+    pub(super) fn place_runs(&mut self, wk: &Work, root: usize) {
         let first = self.nodes[root].first;
         if first == NONE {
             return;
@@ -2072,12 +2115,12 @@ impl Tree {
         let mut k = 0usize;
         let mut ext = Arr([(i32::MAX, i32::MIN, i32::MAX, i32::MIN); MAX_RUNS]);
         let mut top = content.y;
-        self.lines(root, content.w, |l| {
-            let (above, below) = self.line_reach(root, &l, content.w);
+        self.lines(wk, root, content.w, |l| {
+            let (above, below) = self.line_reach(wk, root, &l, content.w);
             top += l.dy;
             let baseline = top + above;
             let x0 = content.x + l.x + self.align_offset(root, &l, l.avail);
-            self.walk(root, &l, l.end, x0, |_, c, a, b| {
+            self.walk(wk, root, &l, l.end, x0, |_, c, a, b| {
                 // The leaf and every run around it below the block: each
                 // fragment is its own font's content area. A box's own edge
                 // reaches its border, not its margin.
@@ -2085,7 +2128,7 @@ impl Tree {
                 if c.item == Item::Atom {
                     // Its border box, its margin box's top `asc` above
                     // the baseline.
-                    let (_, w, h, asc, desc) = self.atom(n, content.w);
+                    let (_, w, h, asc, desc) = self.atom(wk, n, content.w);
                     let m = self.ext_of(n).margin;
                     let y = m[0]
                         + match self.nodes[n].align {
@@ -2234,7 +2277,7 @@ impl Tree {
     /// not elided, or when not even its first character fits with the
     /// ellipsis: that character is clipped rather than ellipsed (CSS
     /// Overflow 3 §3.2), and the reference browser then draws no ellipsis at all.
-    fn elision(&self, root: usize, l: &Line, w: i32) -> Option<u32> {
+    fn elision(&self, wk: &Work, root: usize, l: &Line, w: i32) -> Option<u32> {
         let n = &self.nodes[root];
         // An anonymous block's lines are its block container's (CSS
         // Overflow 3 §3.2, CSS Display 3 §2.5).
@@ -2251,7 +2294,7 @@ impl Tree {
         let mut width = 0;
         let (mut keep, mut any) = (l.start, false);
         for k in l.start..l.end {
-            let adv = self.advance_at(root, k, width, w);
+            let adv = self.advance_at(wk, root, k, width, w);
             if width + adv + ew > w {
                 break;
             }
@@ -2275,6 +2318,7 @@ impl Tree {
     #[allow(clippy::too_many_arguments, reason = "a line and where it is drawn")]
     fn paint_decor(
         &self,
+        wk: &Work,
         root: usize,
         l: &Line,
         (end, tail): (u32, i32),
@@ -2291,7 +2335,7 @@ impl Tree {
                 self.decor_run(root, node, (a, pos, y), clip, list, k, through);
             }
         };
-        self.walk(root, l, end, x0, |_, c, x, b| {
+        self.walk(wk, root, l, end, x0, |_, c, x, b| {
             let leaf = c.node as usize;
             let text = !matches!(c.item, Item::Edge(_) | Item::Atom | Item::Break);
             if !text || leaf != node {
@@ -2379,13 +2423,13 @@ impl Tree {
 
     /// The top of block `root`'s line that `y` is inside (not at its
     /// top), and whether it is the first line; `None` where no line is.
-    pub(super) fn line_across(&self, root: usize, y: i32) -> Option<(i32, bool)> {
+    pub(super) fn line_across(&self, wk: &Work, root: usize, y: i32) -> Option<(i32, bool)> {
         let content = self.content_box(root);
         let mut top = content.y;
         let mut at = None;
         let mut first = true;
-        self.lines(root, content.w, |l| {
-            let (above, below) = self.line_reach(root, &l, content.w);
+        self.lines(wk, root, content.w, |l| {
+            let (above, below) = self.line_reach(wk, root, &l, content.w);
             top += l.dy;
             if at.is_none() && top < y && y < top + above + below {
                 at = Some((top, first));
@@ -2405,6 +2449,7 @@ impl Tree {
     /// after those on the lines before (CSS 2 appendix E, line by line).
     pub(super) fn paint_text(
         &self,
+        wk: &Work,
         root: usize,
         list: &mut DrawList,
         k: i32,
@@ -2434,8 +2479,8 @@ impl Tree {
         let glyphs = self.glyphs(root);
         let mut top = content.y;
         let (mut at_line, mut done) = (0u32, false);
-        self.lines(root, content.w, |l| {
-            let (above, below) = self.line_reach(root, &l, content.w);
+        self.lines(wk, root, content.w, |l| {
+            let (above, below) = self.line_reach(wk, root, &l, content.w);
             let baseline = top + l.dy + above;
             top += l.dy + above + below;
             at_line += 1;
@@ -2444,14 +2489,16 @@ impl Tree {
             }
             // Through the line holding `until`, even one painted already
             // (an earlier atomic inline on it came first): none after it.
-            self.items(root, l.start, l.end, |_, c| {
-                done |= c.item == Item::Atom && c.node as usize == until;
-            });
+            if until != NO_ATOM {
+                self.items(root, l.start, l.end, |_, c| {
+                    done |= c.item == Item::Atom && c.node as usize == until;
+                });
+            }
             if at_line <= *from {
                 return;
             }
             *from = at_line;
-            let elided = self.elision(root, &l, content.w);
+            let elided = self.elision(wk, root, &l, content.w);
             let end = elided.unwrap_or(l.end);
             let x0 = content.x
                 + l.x
@@ -2512,7 +2559,7 @@ impl Tree {
                     // are placed (more than one where bidi reordering
                     // parts them).
                     let mut span: Option<(i32, i32, bool, bool)> = None;
-                    self.walk(root, &l, end, x0, |_, c, a, b| {
+                    self.walk(wk, root, &l, end, x0, |_, c, a, b| {
                         let leaf = c.node as usize;
                         if !inside.contains(&leaf) {
                             if let Some(f) = span.take() {
@@ -2551,7 +2598,7 @@ impl Tree {
             let clip_dev = clip.scaled(k).snapped();
             if decor {
                 let at = (x0, baseline, above, below);
-                self.paint_decor(root, &l, (end, tail), at, clip_dev, list, k, false);
+                self.paint_decor(wk, root, &l, (end, tail), at, clip_dev, list, k, false);
             }
             // Glyphs, in runs of one face, size and colour.
             let mut run = Run::new();
@@ -2561,7 +2608,7 @@ impl Tree {
             let mut step = |to: u32, pen: &mut i32| {
                 while at < to {
                     if let Item::Edge(_) | Item::Atom = self.item(root, at).item {
-                        *pen += self.advance(root, at, content.w);
+                        *pen += self.advance(wk, root, at, content.w);
                     }
                     at += 1;
                 }
@@ -2570,7 +2617,7 @@ impl Tree {
             let bidi = self.nodes[root].dir & DIR_RESOLVED != 0;
             if bidi {
                 let at = (pen, baseline, above, below);
-                self.paint_bidi(root, &l, end, at, &mut run, list, clip, k);
+                self.paint_bidi(wk, root, &l, end, at, &mut run, list, clip, k);
             }
             let gs = if bidi { &[][..] } else { glyphs };
             let mut gi = 0;
@@ -2582,12 +2629,13 @@ impl Tree {
                     continue;
                 }
                 step(item, &mut pen);
-                if self.item(root, item).item == Item::Tab {
+                let c = self.item(root, item);
+                if c.item == Item::Tab {
                     // A tab draws nothing and reaches its stop.
-                    pen += self.advance_at(root, item, pen - content.x, content.w);
+                    pen += self.advance_at(wk, root, item, pen - content.x, content.w);
                     continue;
                 }
-                let node = self.item(root, item).node as usize;
+                let node = c.node as usize;
                 let y = baseline + self.lift(node, above, below);
                 if gi == 1 || gs[gi - 2].item != g.item {
                     let mut to = gi;
@@ -2597,7 +2645,7 @@ impl Tree {
                     let next = gs.get(to).map_or(end, |h| (h.item as u32).min(end));
                     let cl = fixed::at(gs, gi - 1..to);
                     let at = (item, next, pen, y, false);
-                    if self.paint_parts(root, cl, at, &mut run, list, clip, k) {
+                    if self.paint_parts(wk, root, cl, at, &mut run, list, clip, k) {
                         pen += cl.iter().map(|h| h.adv).sum::<i32>();
                         gi = to;
                         continue;
@@ -2624,7 +2672,7 @@ impl Tree {
             run.flush(list);
             if decor {
                 let at = (x0, baseline, above, below);
-                self.paint_decor(root, &l, (end, tail), at, clip_dev, list, k, true);
+                self.paint_decor(wk, root, &l, (end, tail), at, clip_dev, list, k, true);
             }
         });
     }
@@ -2643,6 +2691,7 @@ impl Tree {
     )]
     fn paint_parts(
         &self,
+        wk: &Work,
         root: usize,
         gs: &[Shaped],
         (first, next, pen, y, rtl): (u32, u32, i32, i32, bool),
@@ -2666,7 +2715,7 @@ impl Tree {
             let colour = fg(i);
             let (x0, i0) = (x, i);
             while i < next && fg(i) == colour {
-                x += self.advance(root, i, w);
+                x += self.advance(wk, root, i, w);
                 i += 1;
             }
             // The part's sides, and whether each is shared with another.
@@ -2714,6 +2763,7 @@ impl Tree {
     #[cfg(not(feature = "panel"))]
     fn paint_bidi(
         &self,
+        wk: &Work,
         root: usize,
         l: &Line,
         end: u32,
@@ -2724,7 +2774,7 @@ impl Tree {
         k: i32,
     ) {
         let glyphs = self.glyphs(root);
-        self.walk(root, l, end, x0, |at, c, a, b| {
+        self.walk(wk, root, l, end, x0, |at, c, a, b| {
             let from = glyphs.partition_point(|g| (g.item as u32) < at);
             let to = glyphs.partition_point(|g| (g.item as u32) <= at);
             let gs = fixed::at(glyphs, from..to);
@@ -2735,7 +2785,7 @@ impl Tree {
             // A ligature over inline elements of other colours, in parts.
             let next = glyphs.get(to).map_or(end, |g| (g.item as u32).min(end));
             if gs.is_empty()
-                || self.paint_parts(root, gs, (at, next, pen, y, rtl), run, list, clip, k)
+                || self.paint_parts(wk, root, gs, (at, next, pen, y, rtl), run, list, clip, k)
             {
                 return;
             }
@@ -2762,6 +2812,7 @@ impl Tree {
     )]
     fn paint_bidi(
         &self,
+        wk: &Work,
         root: usize,
         l: &Line,
         end: u32,
@@ -2788,10 +2839,10 @@ impl Tree {
                 c => bare(c.level),
             }
         };
-        let mut order = [0u16; BIDI_MAX];
+        let order = &self.bidi.order;
         let n = ((end - l.start) as usize).min(BIDI_MAX);
-        let m = shape::bidi::reorder(n, lv, &mut order);
-        for &i in &order[..m] {
+        let m = shape::bidi::reorder(n, lv, &order.0);
+        for i in order[..m].iter().map(Cell::get) {
             let at = l.start + i as u32;
             let from = glyphs.partition_point(|g| (g.item as u32) < at);
             let to = glyphs.partition_point(|g| (g.item as u32) <= at);
@@ -2800,6 +2851,7 @@ impl Tree {
             let next = glyphs.get(to).map_or(end, |g| (g.item as u32).min(end));
             if from < to
                 && self.paint_parts(
+                    wk,
                     root,
                     &glyphs[from..to],
                     (at, next, pen, y, rtl),
@@ -2828,10 +2880,16 @@ impl Tree {
     /// The text of block `root` as painted, line by line: each line's
     /// characters as UTF-8 in `buf` (as much as fits) and whether it ends
     /// in an ellipsis.
-    pub fn painted_lines(&self, root: usize, buf: &mut [u8], mut each: impl FnMut(&[u8], bool)) {
+    pub fn painted_lines(
+        &self,
+        wk: &Work,
+        root: usize,
+        buf: &mut [u8],
+        mut each: impl FnMut(&[u8], bool),
+    ) {
         let content = self.content_box(root);
-        self.lines(root, content.w, |l| {
-            let elided = self.elision(root, &l, content.w);
+        self.lines(wk, root, content.w, |l| {
+            let elided = self.elision(wk, root, &l, content.w);
             let end = elided.unwrap_or(l.end);
             let mut len = 0usize;
             self.items(root, l.start, end, |_, c| {
@@ -2865,64 +2923,73 @@ impl Tree {
     /// an inline-level table's first row's (`table_base`), another box's
     /// last (`baseline`); with none (an image has none), its bottom margin
     /// edge.
-    fn atom(&self, a: usize, w: i32) -> (i32, i32, i32, i32, i32) {
+    fn atom(&self, wk: &Work, a: usize, w: i32) -> (i32, i32, i32, i32, i32) {
         let n = &self.nodes[a];
         let x = self.ext_of(a);
         let m = x.margin;
-        let (ew, eh) = self.box_extra(a);
-        let (bw, bh) = if n.kind == Kind::Image {
-            let (nw, nh) = (n.nat_w.max(1) as i64, n.nat_h.max(1) as i64);
-            // A percentage width (an inline `<svg>`'s) is of the line's
-            // block; its min-content contribution is none and its
-            // max-content one its natural width (CSS Sizing 3 §5.2.2).
-            let cb = match w {
-                i32::MAX => None,
-                w => Some(w),
-            };
-            let own_w = match x.cross.fixed() {
-                Some(v) => Some(v),
-                None if x.cross.is_pct() => cb.and_then(|w| x.cross.of(w)),
-                None => None,
-            }
-            .map(|v| (ew.of(v) - ew.floor) as i64);
-            let own_h = n.size.fixed().map(|v| (eh.of(v) - eh.floor) as i64);
-            let cw = own_w.or(own_h.map(|h| h * nw / nh)).unwrap_or(nw);
-            let ch = own_h.or(own_w.map(|w| w * nh / nw)).unwrap_or(nh);
-            (cw as i32 + ew.floor, ch as i32 + eh.floor)
+        let (_, eh) = self.box_extra(a);
+        let (bw, bh) = self.atom_box(wk, a, w);
+        let bh = if n.kind == Kind::Image {
+            bh
         } else {
-            let fit = self.fit_w(a, w.saturating_sub(m[1] + m[3]));
-            let bw = cross_place(Align::Start, &x, ew, fit, 0, 0, 0, 0, false).1;
             let lim = |s: Size, none: i32| s.fixed().map_or(none, |v| eh.of(v));
-            let h = lim(n.size, -1);
-            let h = if h < 0 { self.hfw(a, bw) } else { h };
+            let own = lim(n.size, -1);
+            let h = if own < 0 { self.hfw(wk, a, bw) } else { own };
             let h = h.min(lim(x.max_main, i32::MAX)).max(lim(x.min_main, 0));
             // No table is shorter than its rows.
             let tables = super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES);
-            let rows = if tables && n.kind == Kind::Table {
-                self.hfw(a, bw)
+            if tables && n.kind == Kind::Table {
+                h.max(self.hfw(wk, a, bw))
             } else {
-                0
-            };
-            (bw, h.max(rows))
+                h
+            }
         };
         let last = !matches!(n.kind, Kind::Row | Kind::Column);
-        let base = if !cfg!(feature = "panel") && n.kind == Kind::Table {
-            self.table_base(a, bw)
-        } else {
-            self.baseline(a, bw, bh, last)
-        }
-        .unwrap_or(bh + m[2]);
+        let base = self.baseline(wk, a, bw, bh, last).unwrap_or(bh + m[2]);
         let asc = m[0] + base;
         (bw + m[1] + m[3], bw, bh, asc, bh + m[0] + m[2] - asc)
     }
 
+    /// Atomic inline `a`'s border box's width (`atom`), and an image's
+    /// height.
+    fn atom_box(&self, wk: &Work, a: usize, w: i32) -> (i32, i32) {
+        let n = &self.nodes[a];
+        let x = self.ext_of(a);
+        let (ew, eh) = self.box_extra(a);
+        if n.kind != Kind::Image {
+            let fit = self.fit_w(wk, a, w.saturating_sub(x.margin[1] + x.margin[3]));
+            return (
+                cross_place(Align::Start, &x, ew, fit, 0, 0, 0, 0, false).1,
+                0,
+            );
+        }
+        let (nw, nh) = (n.nat_w.max(1) as i64, n.nat_h.max(1) as i64);
+        // A percentage width (an inline `<svg>`'s) is of the line's
+        // block; its min-content contribution is none and its
+        // max-content one its natural width (CSS Sizing 3 §5.2.2).
+        let own_w = match x.cross.fixed() {
+            None if x.cross.is_pct() && w != i32::MAX => x.cross.of(w),
+            v => v,
+        }
+        .map(|v| (ew.of(v) - ew.floor) as i64);
+        let own_h = n.size.fixed().map(|v| (eh.of(v) - eh.floor) as i64);
+        let cw = own_w.or(own_h.map(|h| h * nw / nh)).unwrap_or(nw);
+        let ch = own_h.or(own_w.map(|w| w * nh / nw)).unwrap_or(nh);
+        (cw as i32 + ew.floor, ch as i32 + eh.floor)
+    }
+
     /// How far below the top of node `i`'s border box, `w` by `h` fx, its
-    /// last (or first) baseline is: a block of text's last (first) line's;
+    /// last (or first) baseline is, from its children's (`baseline`): an
+    /// inline-level table's first row's (`table_base`); a block of text's last (first) line's;
     /// a block's last (first) in-flow child's that has one; a row's or
     /// column's first item's, else that item's border box's bottom (CSS
     /// Flexbox §8.5); none for anything else.
-    pub(super) fn baseline(&self, i: usize, w: i32, h: i32, last: bool) -> Option<i32> {
+    pub(super) fn base_of(&self, wk: &Work, i: usize, w: i32, h: i32, last: bool) -> Option<i32> {
         let n = &self.nodes[i];
+        let parent = self.nodes.get(n.parent as usize).map(|p| p.kind);
+        if n.kind == Kind::Table && matches!(parent, Some(Kind::Text | Kind::Run)) {
+            return self.table_base(wk, i, w);
+        }
         let e = self.ext_of(i).inner();
         let (cw, ch) = (w - e[1] - e[3], h - e[0] - e[2]);
         // An inline-block's last line: a box that clips sits on its
@@ -2935,8 +3002,8 @@ impl Tree {
         let off = match n.kind {
             Kind::Text => {
                 let (mut top, mut out) = (0, None);
-                self.lines(i, cw, |l| {
-                    let (a, b) = self.line_reach(i, &l, cw);
+                self.lines(wk, i, cw, |l| {
+                    let (a, b) = self.line_reach(wk, i, &l, cw);
                     top += l.dy;
                     if last || out.is_none() {
                         out = Some(top + a);
@@ -2946,13 +3013,14 @@ impl Tree {
                 out?
             }
             Kind::Block => {
-                let mut placed = [(0u16, Rect::ZERO); MAX_FLEX];
-                let k = self.block_flow(i, cw, Some(&mut placed)).1.min(MAX_FLEX);
+                let k = self.block_flow(wk, i, cw).1.min(MAX_FLEX);
                 let mut found = None;
                 for j in 0..k {
-                    let (c, r) = *fixed::at(&placed, if last { k - 1 - j } else { j });
+                    let (c, r) = wk.flowing.placed[if last { k - 1 - j } else { j }].get();
                     if self.in_flow(c as usize) {
-                        found = self.baseline(c as usize, r.w, r.h, last).map(|b| r.y + b);
+                        found = self
+                            .baseline(wk, c as usize, r.w, r.h, last)
+                            .map(|b| r.y + b);
                         if found.is_some() {
                             break;
                         }
@@ -2962,45 +3030,31 @@ impl Tree {
             }
             Kind::Row | Kind::Column => {
                 // The first line, placed as `place_axis` places it.
-                let mut ids = Arr([0u16; MAX_FLEX]);
-                let mut target = Arr([0i64; MAX_FLEX]);
-                let mut ends = Arr([0u16; MAX_FLEX]);
                 let content = Rect {
                     x: 0,
                     y: 0,
                     w: cw,
                     h: ch,
                 };
-                let lines = self.flex_line(i, content, &mut ids, &mut target, &mut ends);
+                let def = n.kind == Kind::Column || self.definite_h(i);
+                let (lines, sum) = self.flex_lines(wk, i, content, def);
                 if lines == 0 {
                     return None;
                 }
-                let c = ids[0] as usize;
-                let (main, item) = (target[0] as i32, &self.nodes[c]);
+                let one = &wk.items[0];
+                let ends = one.end.get() as usize;
+                let c = one.id.get() as usize;
+                let (main, item) = (one.target.get(), &self.nodes[c]);
                 let x = self.ext_of(c);
                 let m = x.margin;
                 let (bw, bh) = self.box_extra(c);
                 let (y, iw, ih) = if n.kind == Kind::Row {
-                    let def = self.definite_h(i);
-                    let mut nat = [0i32; MAX_FLEX];
-                    let (mut size, mut asc) = ([0i32; MAX_FLEX], [0i32; MAX_FLEX]);
-                    let gap = n.gap.max(0) as i64;
-                    let sum = self.line_cross(
-                        false,
-                        ch,
-                        def,
-                        gap,
-                        (&ids, &target, &ends),
-                        lines,
-                        &mut nat,
-                        (&mut size, &mut asc),
-                    );
                     // Lines that wrap share what they leave by
                     // `align-content` (place_axis); one line fills it.
                     let (mut band, mut line) = (0i64, ch);
                     if n.flow & (FLOW_WRAP | FLOW_WRAP_REVERSE) != 0 {
                         let free = ch as i64 - sum;
-                        line = size[0];
+                        line = one.size.get();
                         if n.content == JC_STRETCH && free > 0 {
                             line += (free / lines as i64) as i32;
                         } else {
@@ -3012,18 +3066,17 @@ impl Tree {
                     }
                     // Items aligned by their baselines give the line's
                     // (CSS flexbox 8.5).
-                    let first = fixed::at(&ids.0, ..ends[0] as usize);
-                    if first
+                    if wk.items[..ends]
                         .iter()
-                        .any(|&k| self.nodes[k as usize].align == Align::Baseline)
+                        .any(|t| self.nodes[t.id.get() as usize].align == Align::Baseline)
                     {
-                        return Some(e[0] + band as i32 + asc[0]);
+                        return Some(e[0] + band as i32 + one.asc.get());
                     }
                     let (y, ih) = cross_place(
                         item.align,
                         &x,
                         bh,
-                        nat[0],
+                        one.nat.get(),
                         band as i32,
                         line,
                         m[0],
@@ -3034,20 +3087,18 @@ impl Tree {
                 } else {
                     // Down its line as `justify-content` or auto margins
                     // put it, from the end when reversed.
-                    let b = ends[0] as usize;
                     let rev = n.flow & FLOW_REVERSE != 0;
-                    let (mut used, mut autos) = (n.gap.max(0) as i64 * (b as i64 - 1), 0i64);
-                    for k in 0..b {
-                        let xk = self.ext_of(ids[k] as usize);
-                        used += target[k] + (xk.margin[0] + xk.margin[2]) as i64;
-                        autos +=
-                            (xk.margin_auto & 1 != 0) as i64 + (xk.margin_auto & 4 != 0) as i64;
+                    let (mut used, mut autos) = (n.gap.max(0) as i64 * (ends as i64 - 1), 0i64);
+                    for t in &wk.items[..ends] {
+                        let auto = self.ext_of(t.id.get() as usize).margin_auto;
+                        used += (t.target.get() + t.outer.get()) as i64;
+                        autos += (auto & 1 != 0) as i64 + (auto & 4 != 0) as i64;
                     }
                     let room = ch as i64 - used;
                     let lead = if autos > 0 && room > 0 {
                         room / autos * (x.margin_auto & if rev { 4 } else { 1 } != 0) as i64
                     } else {
-                        spread(n.justify, room, 0, b)
+                        spread(n.justify, room, 0, ends)
                     } as i32;
                     let iw = cross_place(item.align, &x, bw, item.nat_w, 0, cw, m[3], m[1], true).1;
                     let y = if rev {
@@ -3057,7 +3108,7 @@ impl Tree {
                     };
                     (y, iw, main)
                 };
-                y + self.baseline(c, iw, ih, false).unwrap_or(ih)
+                y + self.baseline(wk, c, iw, ih, false).unwrap_or(ih)
             }
             _ => return None,
         };

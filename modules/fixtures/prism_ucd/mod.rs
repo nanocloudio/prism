@@ -375,7 +375,8 @@ fn resolve(input: BidiInput, dir: Option<u8>, out: &mut Bidi) -> bool {
     out.para = bidi::resolve(&orig[..n], bracket, dir, &mut out.levels[..n], &mut s);
     bidi::line_end(&orig[..n], &mut out.levels[..n], out.para, 0, n);
     let levels = &out.levels;
-    out.order_len = bidi::reorder(n, |i| levels[i], &mut out.order);
+    let order = core::cell::Cell::from_mut(&mut out.order[..]).as_slice_of_cells();
+    out.order_len = bidi::reorder(n, |i| levels[i], order);
     true
 }
 

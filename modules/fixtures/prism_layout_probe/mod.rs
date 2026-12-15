@@ -106,6 +106,7 @@ struct Probe {
     len: usize,
     cursor: usize,
     tree: Tree,
+    work: layout::Work,
     buf: [u8; OUT_BYTES],
 }
 
@@ -152,7 +153,7 @@ mod params_def {
     }
 }
 
-fn dump(t: &Tree, out: &mut Out) {
+fn dump(t: &Tree, work: &layout::Work, out: &mut Out) {
     if t.is_empty() {
         return;
     }
@@ -194,7 +195,7 @@ fn dump(t: &Tree, out: &mut Out) {
                     out.bytes(b" \"");
                     let mut first = true;
                     let mut buf = [0u8; 256];
-                    t.painted_lines(id as usize, &mut buf, |line, elided| {
+                    t.painted_lines(work, id as usize, &mut buf, |line, elided| {
                         if !first {
                             out.bytes(b" | ");
                         }
@@ -273,7 +274,15 @@ fn render(s: &mut Probe) {
         // windowed list in view needs records the model does not hold,
         // ask for them (`model.want`) and compose again with the answer.
         for _ in 0..3 {
-            instance::compose(&doc, &mut s.tree, &s.model, s.width, s.height, &mut ui);
+            instance::compose(
+                &doc,
+                &mut s.tree,
+                &mut s.work,
+                &s.model,
+                s.width,
+                s.height,
+                &mut ui,
+            );
             let mut moved = false;
             instance::wants(&s.tree, &s.model, |list, first, _| {
                 moved |= app.want(list, first);
@@ -292,7 +301,7 @@ fn render(s: &mut Probe) {
         buf: &mut s.buf,
         len: 0,
     };
-    dump(&s.tree, &mut out);
+    dump(&s.tree, &s.work, &mut out);
     if s.tree.overflowed {
         out.bytes(b"overflowed\n");
     }

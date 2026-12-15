@@ -1487,7 +1487,49 @@ const MAX_LOOKUPS: usize = 512;
 /// Most glyphs a contextual rule matches (`HB_MAX_CONTEXT_LENGTH`).
 const MAX_CONTEXT: usize = 64;
 /// How deep contextual lookups may nest (`HB_MAX_NESTING_LEVEL`).
-const MAX_NESTING: u32 = 64;
+const MAX_NESTING: usize = 64;
+
+/// Most glyphs the contextual rules being applied, one in another, hold
+/// the places of.
+const MAX_NESTED: usize = 4 * MAX_CONTEXT;
+
+/// A contextual rule being applied (`Ctx::run_rules`).
+#[derive(Clone, Copy, Default)]
+struct Rule {
+    /// Its nested lookups still to apply: where they are, how many.
+    records: u32,
+    left: u16,
+    /// The glyphs it matched, in `Nest::places`: the first, and how many.
+    first: u16,
+    count: u16,
+    /// Which of them the lookup being applied is at, and how many glyphs
+    /// the buffer had before it.
+    at: u16,
+    len: u16,
+    /// Where its match ends.
+    end: u16,
+    /// The props of the lookup it is in.
+    props: u32,
+}
+
+/// The contextual rules being applied, each nested in the one before it,
+/// and the places of the glyphs they matched: one for a run's tables, so
+/// that a lookup costs nothing to start.
+struct Nest {
+    rules: Arr<Rule, MAX_NESTING>,
+    open: usize,
+    places: Arr<u16, MAX_NESTED>,
+}
+
+impl Nest {
+    fn new() -> Nest {
+        Nest {
+            rules: Arr([Rule::default(); MAX_NESTING]),
+            open: 0,
+            places: Arr([0; MAX_NESTED]),
+        }
+    }
+}
 
 /// Whether a skipping iterator skips a glyph (`may_skip_t`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1527,7 +1569,7 @@ struct Ctx<'f, 'a, G: Store> {
     /// from it on to be done.
     idx: usize,
     lookups: usize,
-    nesting: u32,
+    nest: &'f mut Nest,
     ops: i32,
     props: u32,
     mask: u32,
@@ -1538,7 +1580,13 @@ struct Ctx<'f, 'a, G: Store> {
 }
 
 impl<'f, 'a, G: Store> Ctx<'f, 'a, G> {
-    fn new(face: &'f Face<'a>, gpos: bool, buf: &'f mut Glyphs<G>, rtl: bool) -> Self {
+    fn new(
+        face: &'f Face<'a>,
+        gpos: bool,
+        buf: &'f mut Glyphs<G>,
+        nest: &'f mut Nest,
+        rtl: bool,
+    ) -> Self {
         let t = face.table(gpos);
         let lookups = off16(t, 0, 8).map_or(0, |l| u16be(t, l) as usize);
         let ops = (buf.len as i32 * 64).max(16384);
@@ -1549,7 +1597,7 @@ impl<'f, 'a, G: Store> Ctx<'f, 'a, G> {
             buf,
             idx: 0,
             lookups,
-            nesting: MAX_NESTING,
+            nest,
             ops,
             props: 0,
             mask: 1,
@@ -1701,8 +1749,16 @@ impl<'f, 'a, G: Store> Ctx<'f, 'a, G> {
         false
     }
 
-    /// Apply the lookup at `at`'s subtables at the cursor.
+    /// Apply the lookup at `at` at the cursor, and the lookups nested in it.
     fn apply_here(&mut self, at: usize) -> bool {
+        let applied = self.apply_subtables(at);
+        self.run_rules();
+        applied
+    }
+
+    /// Apply the lookup at `at`'s subtables at the cursor. Where a
+    /// contextual one applies, its nested lookups wait (`open_rule`).
+    fn apply_subtables(&mut self, at: usize) -> bool {
         let gpos = self.gpos;
         self.subtables(at, |c, kind, sub| {
             if gpos {
@@ -1763,26 +1819,98 @@ impl<'f, 'a, G: Store> Ctx<'f, 'a, G> {
         }
     }
 
-    /// Apply lookup `index` at the cursor, nested in a contextual one
-    /// (`recurse`).
-    fn recurse(&mut self, index: u16) -> bool {
-        if self.nesting == 0 || self.ops <= 0 {
-            return false;
+    /// Apply the nested lookups of the rules open (`apply_lookup`), the
+    /// innermost rule's first, until none is.
+    fn run_rules(&mut self) {
+        while self.nest.open > 0 {
+            let open = self.nest.open;
+            let mut r = self.nest.rules[open - 1];
+            if r.left == 0 {
+                self.idx = r.end as usize;
+                self.nest.open -= 1;
+                if open > 1 {
+                    self.applied_nested();
+                }
+                continue;
+            }
+            let (at, index) = (
+                u16be(self.t, r.records as usize),
+                u16be(self.t, r.records as usize + 2),
+            );
+            r.records += 4;
+            r.left -= 1;
+            r.at = at;
+            r.len = self.buf.len as u16;
+            self.nest.rules[open - 1] = r;
+            if at >= r.count || self.nest.places[(r.first + at) as usize] >= r.len || self.ops <= 0
+            {
+                continue;
+            }
+            self.idx = self.nest.places[(r.first + at) as usize] as usize;
+            self.ops -= 1;
+            let Some((at, props)) = self.lookup(index) else {
+                continue;
+            };
+            if self.is_reverse(at) {
+                continue;
+            }
+            self.props = props;
+            let applied = self.apply_subtables(at);
+            if self.nest.open > open {
+                // It opened a rule of its own: this one goes on after it.
+                continue;
+            }
+            if applied {
+                self.applied_nested();
+            } else {
+                self.props = r.props;
+            }
         }
-        self.ops -= 1;
-        let Some((at, props)) = self.lookup(index) else {
-            return false;
-        };
-        if self.is_reverse(at) {
-            return false;
+    }
+
+    /// A nested lookup of the innermost rule open applied: where the rule's
+    /// glyphs are and its match ends, now that the buffer may have more or
+    /// fewer glyphs.
+    fn applied_nested(&mut self) {
+        let k = self.nest.open - 1;
+        let mut r = self.nest.rules[k];
+        self.props = r.props;
+        let (idx, mut count) = (r.at as usize, r.count as usize);
+        let pos = fixed::at_mut(&mut self.nest.places.0, r.first as usize..);
+        let mut delta = self.buf.len as isize - r.len as isize;
+        if delta == 0 {
+            return;
         }
-        let saved = self.props;
-        self.props = props;
-        self.nesting -= 1;
-        let applied = self.apply_here(at);
-        self.nesting += 1;
-        self.props = saved;
-        applied
+        let from = *fixed::at(pos, idx) as isize;
+        let mut end = r.end as isize + delta;
+        if end < from {
+            delta += from - end;
+            end = from;
+        }
+        r.end = end as u16;
+        let mut next = idx + 1;
+        if delta > 0 {
+            if delta as usize + count > pos.len().min(MAX_CONTEXT) {
+                r.left = 0;
+                self.nest.rules[k] = r;
+                return;
+            }
+        } else {
+            delta = delta.max(next as isize - count as isize);
+            next = (next as isize - delta) as usize;
+        }
+        let dest = (next as isize + delta) as usize;
+        move_within(pos, next, count, dest);
+        next = dest;
+        count = (count as isize + delta) as usize;
+        for j in idx + 1..next {
+            *fixed::at_mut(pos, j) = *fixed::at(pos, j - 1) + 1;
+        }
+        for p in pos.iter_mut().take(count).skip(next) {
+            *p = (*p as isize + delta) as u16;
+        }
+        r.count = count as u16;
+        self.nest.rules[k] = r;
     }
 
     // --- Context matching ---------------------------------------------------
@@ -1873,63 +2001,40 @@ impl<'f, 'a, G: Store> Ctx<'f, 'a, G> {
         true
     }
 
-    /// Apply a rule's nested lookups (`records` sequence/lookup pairs at
-    /// `rec`) to the matched positions (`apply_lookup`).
-    fn apply_records(
+    /// A contextual rule matched the `count` glyphs at `pos`, as far as
+    /// `end`: its nested lookups (`records` sequence/lookup pairs at `rec`)
+    /// are next (`run_rules`); none of one nested past `MAX_NESTING` is.
+    fn open_rule(
         &mut self,
-        pos: &mut Arr<u16, MAX_CONTEXT>,
+        pos: &Arr<u16, MAX_CONTEXT>,
         count: usize,
         rec: usize,
         records: usize,
-        match_end: usize,
+        end: usize,
     ) {
-        let t = self.t;
-        let mut count = count;
-        let mut end = match_end as isize;
-        for r in 0..records {
-            let idx = u16be(t, rec + r * 4) as usize;
-            let index = u16be(t, rec + r * 4 + 2);
-            if idx >= count {
-                continue;
-            }
-            let orig_len = self.buf.len;
-            if pos[idx] as usize >= orig_len {
-                continue;
-            }
-            self.idx = pos[idx] as usize;
-            if !self.recurse(index) {
-                continue;
-            }
-            let mut delta = self.buf.len as isize - orig_len as isize;
-            if delta == 0 {
-                continue;
-            }
-            end += delta;
-            if end < pos[idx] as isize {
-                delta += pos[idx] as isize - end;
-                end = pos[idx] as isize;
-            }
-            let mut next = idx + 1;
-            if delta > 0 {
-                if delta as usize + count > MAX_CONTEXT {
-                    break;
-                }
-            } else {
-                delta = delta.max(next as isize - count as isize);
-                next = (next as isize - delta) as usize;
-            }
-            let dest = (next as isize + delta) as usize;
-            move_within(pos, next, count, dest);
-            next = dest;
-            count = (count as isize + delta) as usize;
-            for j in idx + 1..next {
-                pos[j] = pos[j - 1] + 1;
-            }
-            for p in pos.iter_mut().take(count).skip(next) {
-                *p = (*p as isize + delta) as u16;
-            }
+        let k = self.nest.open;
+        let first = match k {
+            0 => 0,
+            _ => (self.nest.rules[k - 1].first + self.nest.rules[k - 1].count) as usize,
+        };
+        if k == self.nest.rules.len() || first + count > MAX_NESTED {
+            self.idx = end;
+            return;
         }
-        self.idx = end.max(0) as usize;
+        for (to, &p) in self.nest.places[first..].iter_mut().zip(&pos[..count]) {
+            *to = p;
+        }
+        self.nest.rules[k] = Rule {
+            records: rec as u32,
+            left: records as u16,
+            first: first as u16,
+            count: count as u16,
+            at: 0,
+            len: 0,
+            end: end as u16,
+            props: self.props,
+        };
+        self.nest.open = k + 1;
     }
 
     /// Contextual (GSUB 5, GPOS 7) and chained contextual (GSUB 6, GPOS 8)
@@ -2056,7 +2161,7 @@ impl<'f, 'a, G: Store> Ctx<'f, 'a, G> {
         if !self.match_backtrack(back, |k, g| ok(0, u16be(t, back_at + k * 2), g)) {
             return false;
         }
-        self.apply_records(pos, input, recs_at, recs, end);
+        self.open_rule(pos, input, recs_at, recs, end);
         true
     }
 
@@ -2101,7 +2206,7 @@ impl<'f, 'a, G: Store> Ctx<'f, 'a, G> {
         if !self.match_backtrack(back, |k, gl| cov(back_at, k, gl)) {
             return false;
         }
-        self.apply_records(pos, input, recs_at, recs, end);
+        self.open_rule(pos, input, recs_at, recs, end);
         true
     }
 
@@ -2187,7 +2292,7 @@ impl<'f, 'a, G: Store> Ctx<'f, 'a, G> {
             5 => self.context(at, false),
             6 => self.context(at, true),
             8 => {
-                if self.nesting != MAX_NESTING {
+                if self.nest.open > 0 {
                     return false;
                 }
                 let Some(ci) = coverage(t, at + u16be(t, at + 2) as usize, g) else {
@@ -2519,7 +2624,7 @@ impl<'f, 'a, G: Store> Ctx<'f, 'a, G> {
             core::mem::swap(&mut child, &mut parent);
             y = -y;
         }
-        reverse_cursive_minor_offset(b, child, parent, MAX_NESTING);
+        reverse_cursive_minor_offset(b, child, parent);
         let chain = parent as isize - child as isize;
         if chain < i16::MIN as isize || chain > i16::MAX as isize {
             self.idx += 1;
@@ -2690,40 +2795,68 @@ fn value_size(format: u16) -> usize {
     (format & 0xFF).count_ones() as usize * 2
 }
 
+/// The glyphs of a chain of attachments, from the one it starts at.
+type Chain = Arr<u16, { MAX_NESTING + 1 }>;
+
 /// Reverse the cursive chain from glyph `i` so that it hangs from
 /// `parent` (`reverse_cursive_minor_offset`).
-fn reverse_cursive_minor_offset(b: &mut [Glyph], i: usize, parent: usize, depth: u32) {
-    let g = fixed::at(b, i);
-    let (chain, kind) = (g.chain, g.attach);
-    if chain == 0 || kind & ATTACH_CURSIVE == 0 || depth == 0 {
-        return;
+fn reverse_cursive_minor_offset(b: &mut [Glyph], i: usize, parent: usize) {
+    let mut path: Chain = Arr([0; MAX_NESTING + 1]);
+    let mut n = 0;
+    path[0] = i as u16;
+    while n + 1 < path.len() {
+        let g = &mut b[path[n] as usize];
+        if g.chain == 0 || g.attach & ATTACH_CURSIVE == 0 {
+            break;
+        }
+        let j = (path[n] as isize + g.chain as isize) as usize;
+        g.chain = 0;
+        if j == parent || j >= b.len() {
+            break;
+        }
+        n += 1;
+        path[n] = j as u16;
     }
-    b[i].chain = 0;
-    let j = (i as isize + chain as isize) as usize;
-    if j == parent || j >= b.len() {
-        return;
+    // The last first.
+    while n > 0 {
+        let (i, j) = (path[n - 1] as usize, path[n] as usize);
+        let from = *fixed::at(b, i);
+        b[j].y_offset = -from.y_offset;
+        b[j].chain = (i as isize - j as isize) as _;
+        b[j].attach = from.attach;
+        n -= 1;
     }
-    reverse_cursive_minor_offset(b, j, parent, depth - 1);
-    b[j].y_offset = -b[i].y_offset;
-    b[j].chain = -chain;
-    b[j].attach = kind;
 }
 
-/// Add to glyph `i`'s offsets those of the glyph it is attached to
-/// (`propagate_attachment_offsets`).
-fn propagate(b: &mut [Glyph], i: usize, rtl: bool, depth: u32) {
-    let g = fixed::at(b, i);
-    let (chain, kind) = (g.chain, g.attach);
-    if chain == 0 {
+/// Add to glyph `i`'s offsets those of the glyph it is attached to, its
+/// own added first (`propagate_attachment_offsets`).
+fn propagate(b: &mut [Glyph], i: usize, rtl: bool) {
+    if fixed::at(b, i).chain == 0 {
         return;
     }
-    b[i].chain = 0;
-    let j = i as isize + chain as isize;
-    if j < 0 || j as usize >= b.len() || depth == 0 {
-        return;
+    let mut path: Chain = Arr([0; MAX_NESTING + 1]);
+    let mut n = 0;
+    path[0] = i as u16;
+    loop {
+        let g = &mut b[path[n] as usize];
+        let j = path[n] as isize + g.chain as isize;
+        let end = g.chain == 0 || n + 1 == path.len();
+        g.chain = 0;
+        if end || j < 0 || j as usize >= b.len() {
+            break;
+        }
+        n += 1;
+        path[n] = j as u16;
     }
-    let j = j as usize;
-    propagate(b, j, rtl, depth - 1);
+    while n > 0 {
+        hang(b, path[n - 1] as usize, path[n] as usize, rtl);
+        n -= 1;
+    }
+}
+
+/// Add to glyph `i`'s offsets those of glyph `j`, which it is attached to.
+fn hang(b: &mut [Glyph], i: usize, j: usize, rtl: bool) {
+    let kind = fixed::at(b, i).attach;
     if kind & ATTACH_CURSIVE != 0 {
         b[i].y_offset += b[j].y_offset;
     } else if j < i {
@@ -2744,7 +2877,13 @@ fn propagate(b: &mut [Glyph], i: usize, rtl: bool, depth: u32) {
 
 /// Apply table `gpos` of `plan` to `buf`, stage by stage, the shaper's
 /// pauses between (`hb_ot_map_t::apply`).
-fn apply_table<G: Store>(plan: &Plan, face: &Face, gpos: bool, buf: &mut Glyphs<G>) {
+fn apply_table<G: Store>(
+    plan: &Plan,
+    face: &Face,
+    gpos: bool,
+    buf: &mut Glyphs<G>,
+    nest: &mut Nest,
+) {
     let k = gpos as usize;
     let t = face.table(gpos);
     let fl = off16(t, 0, 6);
@@ -2794,7 +2933,7 @@ fn apply_table<G: Store>(plan: &Plan, face: &Face, gpos: bool, buf: &mut Glyphs<
                 q += 1;
             }
             flags |= per.unwrap_or(0);
-            let mut c = Ctx::new(face, gpos, &mut *buf, plan.rtl);
+            let mut c = Ctx::new(face, gpos, &mut *buf, &mut *nest, plan.rtl);
             c.apply_lookup(li, mask, flags);
         }
         #[cfg(not(feature = "panel"))]
@@ -2884,7 +3023,8 @@ pub fn shape<G: Store>(
             };
         }
     }
-    apply_table(&plan, face, false, buf);
+    let mut nest = Nest::new();
+    apply_table(&plan, face, false, buf, &mut nest);
 
     // Positioning.
     for g in buf.glyphs[..buf.len].iter_mut() {
@@ -2905,7 +3045,7 @@ pub fn shape<G: Store>(
         zero_mark_widths(buf, adjust);
     }
     if plan.apply_gpos {
-        apply_table(&plan, face, true, buf);
+        apply_table(&plan, face, true, buf, &mut nest);
     }
     if plan.apply_kern {
         kern_table(face, plan.mask(b"kern"), buf);
@@ -2922,7 +3062,7 @@ pub fn shape<G: Store>(
     }
     let len = buf.len;
     for i in 0..len {
-        propagate(&mut buf.glyphs[..len], i, plan.rtl, MAX_NESTING);
+        propagate(&mut buf.glyphs[..len], i, plan.rtl);
     }
     // Default ignorables no substitution took draw nothing and take no
     // room (`hb_ot_hide_default_ignorables`); a line ending at a soft

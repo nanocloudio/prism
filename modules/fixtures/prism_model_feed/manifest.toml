@@ -34,7 +34,9 @@ content_type = "FmpMessage"
 
 # Params: albums, the library's length (12); window, where a library past
 # what a model holds starts its window before the session asks for another
-# (`model.want`, modules/common/model.rs).
+# (`model.want`, modules/common/model.rs); restless, whether it sends a
+# snapshot after a snapshot for ever, so the session always has a next
+# frame to make while its last is being sent.
 #
 # out[1]: game frames for prism_session.video: the running stand-in game's
 # frame, sent once when it launches.

@@ -225,6 +225,7 @@ struct State {
     doc_len: usize,
     doc: [u8; DOC_BYTES],
     tree: Tree,
+    work: layout::Work,
     list: DrawList,
 }
 
@@ -794,7 +795,14 @@ fn draw_file(s: &mut State, path: &[u8], k: usize, ev: Event) -> Outcome {
     let (mut clear, _, _) = instance::chrome(&doc);
     s.list.clear();
     if doc.pages().1 > 0 {
-        match draw_pages(&mut s.tree, &mut s.list, &s.model, s.scale, &doc) {
+        match draw_pages(
+            &mut s.tree,
+            &mut s.work,
+            &mut s.list,
+            &s.model,
+            s.scale,
+            &doc,
+        ) {
             Ok(()) => {
                 clear = PAPER_GAP;
                 dh = PAGES_H;
@@ -815,8 +823,8 @@ fn draw_file(s: &mut State, path: &[u8], k: usize, ev: Event) -> Outcome {
             }
         }
     } else {
-        instance::compose(&doc, &mut s.tree, &s.model, cw, ch, &mut ui);
-        s.tree.paint(&mut s.list, s.scale);
+        instance::compose(&doc, &mut s.tree, &mut s.work, &s.model, cw, ch, &mut ui);
+        s.tree.paint(&s.work, &mut s.list, s.scale);
         // The compiler's figures bound what the frame used.
         if let Some((k, used, recorded)) = layout::used::over(&s.tree, &s.list, &doc, n) {
             capacity_detail(s, name, k, (used, recorded));
@@ -952,6 +960,7 @@ fn capacity_detail(s: &mut State, name: &[u8], k: usize, of: (u32, u32)) {
 /// every page, and a page count or size that differs differs.
 fn draw_pages(
     tree: &mut Tree,
+    work: &mut layout::Work,
     list: &mut DrawList,
     model: &model::Model,
     scale: i32,
@@ -976,7 +985,7 @@ fn draw_pages(
         if x + pw > VIEW_W * fx || y + ph > PAGES_H * fx {
             return Err(Outcome::Bound);
         }
-        if pager.next(doc, tree, model, [x, y]).is_err() {
+        if pager.next(doc, tree, work, model, [x, y]).is_err() {
             return Err(Outcome::Refused);
         }
         let page = draw::Rect { x, y, w: pw, h: ph };
@@ -989,7 +998,7 @@ fn draw_pages(
         let white = draw::Rgba(255, 255, 255, 255);
         list.push(draw::Op::FillRect(page.scaled(scale).snapped(), white));
         list.push(draw::Op::FillRect(area.scaled(scale).snapped(), canvas));
-        tree.paint(list, scale);
+        tree.paint(work, list, scale);
         x += pw;
         row = row.max(ph);
     }

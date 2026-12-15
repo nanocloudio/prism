@@ -74,6 +74,9 @@ struct Feed {
     /// library past what a model holds goes as a window of it).
     albums: u32,
     window: u32,
+    /// Send a snapshot after a snapshot for ever, as an application whose
+    /// state never rests: the next track each time.
+    restless: bool,
 }
 
 const STATE_SIZE: usize = core::mem::size_of::<Feed>();
@@ -92,6 +95,8 @@ mod params_def {
             => |s, d, len| { s.window = p_u32(d, len, 0, 0); };
         3, game, u32, 0
             => |s, d, len| { s.game = p_u32(d, len, 0, 0); };
+        4, restless, u32, 0
+            => |s, d, len| { s.restless = p_u32(d, len, 0, 0) != 0; };
     }
 }
 
@@ -160,6 +165,11 @@ fn send(s: &mut Feed) {
         s.snap.advance(&s.model);
     }
     s.sending = false;
+    if s.restless {
+        s.app.album = 0;
+        s.app.track = (s.app.track + 1) % 5;
+        s.stale = true;
+    }
     send_covers(s);
 }
 

@@ -21,11 +21,11 @@
 //! (`vertical-align`, `Ext::valign`), which `Ext::shift` records.
 
 use super::super::draw::{Arr, Rect};
-use super::{Kind, Tree, NONE};
+use super::{Kind, Tree, Work, NONE};
 
 /// Rows and columns one table lays out; past that, cells are not placed. A
 /// tier that lays out no tables (`profile::tables`) holds none: the grid
-/// is in every frame of layout's recursion.
+/// is on the stack while a table is laid out.
 pub(super) const MAX_ROWS: usize =
     if super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES) {
         64
@@ -73,8 +73,8 @@ impl Tree {
     /// A cell's least and most widths (border box): its min-content width
     /// and its max-content width, or its own width (at least its
     /// min-content: the reference engine's `GetISizeInfo`); and whether it has one.
-    fn cell_widths(&self, ci: usize) -> (i32, i32, bool) {
-        let min = self.min_w(ci);
+    fn cell_widths(&self, wk: &Work, ci: usize) -> (i32, i32, bool) {
+        let min = self.min_w(wk, ci);
         let (bw, _) = self.box_extra(ci);
         let own = self.ext_of(ci).cross.fixed();
         let w = own.map_or(self.nodes[ci].nat_w, |v| bw.of(v));
@@ -83,8 +83,15 @@ impl Tree {
 
     /// Lay table `i` out in a content box `w` wide (`None`: as wide as its
     /// columns would be, unconstrained): its grid, its used content width
-    /// and its content height.
-    pub(super) fn table_grid(&self, i: usize, w: Option<i32>, fit: bool) -> (Grid, i32, i32) {
+    /// and its content height (`fit`: as wide as its columns would be and
+    /// no wider than `w`, its height not asked).
+    pub(super) fn table_grid(
+        &self,
+        wk: &Work,
+        i: usize,
+        w: Option<i32>,
+        fit: bool,
+    ) -> (Grid, i32, i32) {
         let n = &self.nodes[i];
         let s = n.gap.max(0);
         let mut g = Grid {
@@ -128,7 +135,7 @@ impl Tree {
                         // A column a cell gives a width takes the most of
                         // those cells and the least of the others (the reference engine's
                         // as the reference browser adds them).
-                        let (lo, hi, own) = self.cell_widths(ci);
+                        let (lo, hi, own) = self.cell_widths(wk, ci);
                         let (l, m, z) = (least[col], most[col], sized >> col & 1 != 0);
                         let m = if own && !z { l } else { m };
                         most[col] = m.max(if z && !own { lo } else { hi });
@@ -201,6 +208,10 @@ impl Tree {
             g.cols[k] = c;
             used += c;
         }
+        // To fit, the width alone is asked.
+        if fit {
+            return (g, used, 0);
+        }
         // Rows: their tallest cell at its column's width, or their own
         // height.
         let mut h = s;
@@ -213,15 +224,15 @@ impl Tree {
             let mut base = 0;
             self.cells(ri, |col, ci| {
                 if col < MAX_COLS {
-                    row = row.max(self.cell_height(ci, g.cols[col]));
-                    base = base.max(self.cell_base(ci, g.cols[col]).unwrap_or(0));
+                    row = row.max(self.cell_height(wk, ci, g.cols[col]));
+                    base = base.max(self.cell_base(wk, ci, g.cols[col]).unwrap_or(0));
                 }
             });
             self.cells(ri, |col, ci| {
                 if col < MAX_COLS {
                     let w = g.cols[col];
-                    if let Some(b) = self.cell_base(ci, w) {
-                        row = row.max(base - b + self.cell_height(ci, w));
+                    if let Some(b) = self.cell_base(wk, ci, w) {
+                        row = row.max(base - b + self.cell_height(wk, ci, w));
                     }
                 }
             });
@@ -235,22 +246,22 @@ impl Tree {
 
     /// A cell's height at width `w` (border box): its own, or its
     /// content's.
-    fn cell_height(&self, ci: usize, w: i32) -> i32 {
+    fn cell_height(&self, wk: &Work, ci: usize, w: i32) -> i32 {
         let (_, bh) = self.box_extra(ci);
         let own = self.nodes[ci].size.fixed().map(|v| bh.of(v));
-        own.unwrap_or(0).max(self.hfw(ci, w))
+        own.unwrap_or(0).max(self.hfw(wk, ci, w))
     }
 
     /// Place table `i`'s groups, rows and cells. Returns its content
     /// height.
-    pub(super) fn place_table(&mut self, i: usize) -> i32 {
+    pub(super) fn place_table(&mut self, wk: &Work, i: usize) -> i32 {
         if !super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES) {
             return 0;
         }
         let content = self.content_box(i);
         let clip = self.child_clip(i);
         let s = self.nodes[i].gap.max(0);
-        let (mut g, used, h) = self.table_grid(i, Some(content.w), false);
+        let (mut g, used, h) = self.table_grid(wk, i, Some(content.w), false);
         // A table taller than its rows (its own height) gives them the
         // rest in proportion to their heights, evenly where all are 0, as
         // The reference browser does (`DistributeBSizeToRows`): each share rounded
@@ -312,8 +323,8 @@ impl Tree {
                     let cw = g.cols[col];
                     // The content at the top, middle or bottom of the row:
                     // its own height is room, not content.
-                    let natural = self.hfw(ci, cw);
-                    let lift = self.cell_base(ci, cw).map_or(0, |b| g.bases[r] - b);
+                    let natural = self.hfw(wk, ci, cw);
+                    let lift = self.cell_base(wk, ci, cw).map_or(0, |b| g.bases[r] - b);
                     self.valign(ci, rh - natural, lift);
                     self.set_child(ci, Rect { x, y, w: cw, h: rh }, clip);
                     x += cw + s;
@@ -340,14 +351,14 @@ impl Tree {
     /// there has a line, none padded or bordered below, as the compiler
     /// admits it) the row's bottom, as the reference browser has it.
     #[cfg(feature = "panel")]
-    pub(super) fn table_base(&self, _i: usize, _w: i32) -> Option<i32> {
+    pub(super) fn table_base(&self, _wk: &Work, _i: usize, _w: i32) -> Option<i32> {
         None
     }
 
     #[cfg(not(feature = "panel"))]
-    pub(super) fn table_base(&self, i: usize, w: i32) -> Option<i32> {
+    pub(super) fn table_base(&self, wk: &Work, i: usize, w: i32) -> Option<i32> {
         let e = self.ext_of(i).inner();
-        let g = self.table_grid(i, Some(w - e[1] - e[3]), false).0;
+        let g = self.table_grid(wk, i, Some(w - e[1] - e[3]), false).0;
         let b = if g.bases[0] > 0 {
             g.bases[0]
         } else {
@@ -360,18 +371,18 @@ impl Tree {
     /// aligned on it (`Ext::valign` 3): its first line's. One with no line
     /// sits at the top, as the reference browser places it.
     #[cfg(feature = "panel")]
-    fn cell_base(&self, _ci: usize, _w: i32) -> Option<i32> {
+    fn cell_base(&self, _wk: &Work, _ci: usize, _w: i32) -> Option<i32> {
         None
     }
 
     #[cfg(not(feature = "panel"))]
-    fn cell_base(&self, ci: usize, w: i32) -> Option<i32> {
+    fn cell_base(&self, wk: &Work, ci: usize, w: i32) -> Option<i32> {
         let e = self.nodes[ci].ext;
         if e == super::NO_EXT || self.exts[e as usize].valign != 3 {
             return None;
         }
-        let h = self.hfw(ci, w);
-        self.baseline(ci, w, h, false)
+        let h = self.hfw(wk, ci, w);
+        self.baseline(wk, ci, w, h, false)
     }
 
     /// Put cell `ci`'s content `free` fx down its row by its alignment

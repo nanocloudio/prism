@@ -20,6 +20,8 @@
 pub mod data;
 pub use data::*;
 
+use core::cell::Cell;
+
 use super::fixed::{Slice, SliceMut};
 
 /// The level of a character X9 removes (embedding and override controls,
@@ -647,7 +649,7 @@ pub fn line_end(orig: &[u8], levels: &mut [u8], para: u8, from: usize, to: usize
 /// L2: the characters `0..n` of a line, character `i` at level `lv(i)`
 /// (`NO_LEVEL` ones left out), in visual order, left to right, into
 /// `out`; how many.
-pub fn reorder(n: usize, lv: impl Fn(usize) -> u8, out: &mut [u16]) -> usize {
+pub fn reorder(n: usize, lv: impl Fn(usize) -> u8, out: &[Cell<u16>]) -> usize {
     let mut m = 0;
     let (mut hi, mut lo) = (0u8, u8::MAX);
     for i in 0..n {
@@ -655,26 +657,32 @@ pub fn reorder(n: usize, lv: impl Fn(usize) -> u8, out: &mut [u16]) -> usize {
         if l == NO_LEVEL || m == out.len() {
             continue;
         }
-        out[m] = i as u16;
+        super::fixed::at(out, m).set(i as u16);
         m += 1;
         hi = hi.max(l);
         if l & 1 == 1 {
             lo = lo.min(l);
         }
     }
+    let level = |k: usize| lv(super::fixed::at(out, k).get() as usize);
     let mut at = hi;
     while at >= lo && at > 0 {
         let mut k = 0;
         while k < m {
-            if lv(*super::fixed::at(out, k) as usize) < at {
+            if level(k) < at {
                 k += 1;
                 continue;
             }
             let mut j = k;
-            while j < m && lv(*super::fixed::at(out, j) as usize) >= at {
+            while j < m && level(j) >= at {
                 j += 1;
             }
-            super::fixed::at_mut(out, k..j).reverse();
+            let (mut a, mut b) = (k, j);
+            while a + 1 < b {
+                b -= 1;
+                super::fixed::at(out, a).swap(super::fixed::at(out, b));
+                a += 1;
+            }
             k = j;
         }
         at -= 1;

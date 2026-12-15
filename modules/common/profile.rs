@@ -204,13 +204,13 @@ pub struct Profile {
     pub max_splits: usize,
     /// Items one flex line resolves at once (more are placed at their
     /// hypothetical sizes), and floats one block places (more sit where
-    /// the flow is). Layout recurses through the tree holding these per
-    /// level, so on a microcontroller they set the stack a step takes.
+    /// the flow is). One table of each is what layout works in
+    /// (`layout::Work`), however deep the tree.
     pub max_flex: usize,
     pub max_floats: usize,
-    /// How deeply elements nest: layout and painting recurse a level each,
-    /// so on a microcontroller this bounds the stack a step takes (the
-    /// session declares it from this: `prism_session`'s `STACK`).
+    /// How deeply elements nest: the block flows one inside another that
+    /// layout keeps (`layout::Work`), and those the document is instantiated
+    /// through. Nothing recurses, so the stack a step takes is not its.
     pub max_depth: usize,
     /// How sharply it draws at the surface's device pixel ratio (`SHARP_*`):
     /// what the build must prepare, and what a session can do with a ratio

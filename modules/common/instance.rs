@@ -3,7 +3,7 @@
 //! `build` walks the image once per commit or surface change and fills a
 //! layout `Tree`: a template's children once per list item, each node's
 //! style rows in order where their conditions hold, then its bindings.
-//! Nothing allocates, and the recursion is as deep as the document.
+//! Nothing allocates, and nothing recurses.
 //!
 //! A windowed template (`F_WINDOWED`) instantiates only the items its
 //! `Windows` entry names; `compose` builds, lays out, and builds again when
@@ -20,8 +20,8 @@ use super::interact::{settle, Interaction};
 #[cfg(not(feature = "panel"))]
 use super::layout::SNAP0;
 use super::layout::{
-    Align, Ext, Kind, Node, Position, Size, TextAlign, Tree, Unbroken, WhiteSpace, Windows, NONE,
-    PE_AUTO, PE_INHERIT, PE_NONE,
+    Align, Ext, Kind, Node, Position, Size, TextAlign, Tree, Unbroken, WhiteSpace, Windows, Work,
+    NONE, PE_AUTO, PE_INHERIT, PE_NONE,
 };
 #[cfg(not(feature = "panel"))]
 use super::model::utf8_prefix;
@@ -354,6 +354,7 @@ enum Visit {
 pub fn compose(
     doc: &Doc,
     t: &mut Tree,
+    wk: &mut Work,
     model: &Model,
     width: i32,
     height: i32,
@@ -362,7 +363,7 @@ pub fn compose(
     let mut c = Composing::begin(t, ui, width, height);
     loop {
         c.build(doc, t, model, ui);
-        if let Some(ring) = c.layout(t, ui) {
+        if let Some(ring) = c.layout(t, wk, ui) {
             return ring;
         }
     }
@@ -438,9 +439,9 @@ impl Composing {
 
     /// Lay the tree out: the node to ring with focus once composed, `None`
     /// while a windowed list needs it built again.
-    pub fn layout(&mut self, t: &mut Tree, ui: &mut Interaction) -> Option<u16> {
+    pub fn layout(&mut self, t: &mut Tree, wk: &mut Work, ui: &mut Interaction) -> Option<u16> {
         #[allow(unused_mut, reason = "a panel keeps no scroll anchors")]
-        let mut ring = settle(t, self.bounds, ui);
+        let mut ring = settle(t, wk, self.bounds, ui);
         self.pass += 1;
         if t.want_windows(&mut ui.windows) && self.pass < 3 {
             return None;
@@ -448,7 +449,7 @@ impl Composing {
         // Content that moved above an anchor moves its container with it.
         #[cfg(not(feature = "panel"))]
         if self.anchors.adjust(t, &mut ui.scrolls) {
-            ring = settle(t, self.bounds, ui);
+            ring = settle(t, wk, self.bounds, ui);
         }
         // A smooth scroll still on its way wants the next tick.
         #[cfg(not(feature = "panel"))]
@@ -1165,12 +1166,12 @@ impl Pager {
     /// After the page `set` gave is laid out: where it ends (its band in
     /// `t`), and the next page after it; `Err` where its end is not
     /// broken yet.
-    pub fn cut(&mut self, t: &mut Tree) -> Result<(), Unbroken> {
+    pub fn cut(&mut self, t: &mut Tree, wk: &Work) -> Result<(), Unbroken> {
         let top = t.viewport().y;
         let lo = if self.y > 0 { top } else { i32::MIN };
         self.page += 1;
         self.n = t.len();
-        match t.page_end()? {
+        match t.page_end(wk)? {
             Some(y) => {
                 t.band = [lo, y];
                 self.y += y - top;
@@ -1195,6 +1196,7 @@ impl Pager {
         &mut self,
         doc: &Doc,
         t: &mut Tree,
+        wk: &mut Work,
         model: &Model,
         at: [i32; 2],
     ) -> Result<Option<[i32; 6]>, Unbroken> {
@@ -1210,7 +1212,7 @@ impl Pager {
             let (i, dy) = self.mark.ok_or(Unbroken)?;
             let (aw, ah) = area(b);
             t.page_y = 0;
-            compose(doc, t, model, aw, ah, &mut Interaction::default());
+            compose(doc, t, wk, model, aw, ah, &mut Interaction::default());
             if t.len() != self.n {
                 return Err(Unbroken);
             }
@@ -1227,15 +1229,16 @@ impl Pager {
         &mut self,
         doc: &Doc,
         t: &mut Tree,
+        wk: &mut Work,
         model: &Model,
         at: [i32; 2],
     ) -> Result<bool, Unbroken> {
-        let Some(b) = self.start(doc, t, model, at)? else {
+        let Some(b) = self.start(doc, t, wk, model, at)? else {
             return Ok(false);
         };
         let (aw, ah) = area(b);
-        compose(doc, t, model, aw, ah, &mut Interaction::default());
-        self.cut(t).map(|()| true)
+        compose(doc, t, wk, model, aw, ah, &mut Interaction::default());
+        self.cut(t, wk).map(|()| true)
     }
 }
 

@@ -283,6 +283,7 @@ struct Probe {
     fonts: fonts::Fonts,
     input: Interaction,
     tree: Tree,
+    work: layout::Work,
     buf: [u8; OUT_BYTES],
 }
 
@@ -313,6 +314,7 @@ mod params_def {
 fn rebuild(
     doc: &[u8],
     tree: &mut Tree,
+    work: &mut layout::Work,
     md: &mut model::Model,
     app: &demo::Demo,
     ui: &mut Interaction,
@@ -320,7 +322,7 @@ fn rebuild(
     app.publish(md);
     tree.clear();
     if let Ok(doc) = document::Doc::parse(doc) {
-        instance::compose(&doc, tree, md, W, H, ui);
+        instance::compose(&doc, tree, work, md, W, H, ui);
     }
 }
 
@@ -407,6 +409,7 @@ fn render(s: &mut Probe) {
     rebuild(
         &s.doc[..s.doc_len],
         &mut s.tree,
+        &mut s.work,
         &mut s.model,
         &s.app,
         &mut s.input,
@@ -530,6 +533,7 @@ fn render(s: &mut Probe) {
             rebuild(
                 &s.doc[..s.doc_len],
                 &mut s.tree,
+                &mut s.work,
                 &mut s.model,
                 &s.app,
                 &mut s.input,
