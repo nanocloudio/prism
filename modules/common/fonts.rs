@@ -12,20 +12,19 @@ use super::abi::contracts::storage::fs;
 use super::abi::SyscallTable;
 use super::draw::Arr;
 
-/// Most faces a document uses, and the longest `fonts` param: the build's
-/// profile's.
-pub const MAX_FACES: usize = super::tier::ACTIVE.max_faces;
-pub const MAX_FONTS_PARAM: usize = super::tier::ACTIVE.max_fonts_param;
+/// Most faces a document uses, and the longest `fonts` param: the build's.
+pub const MAX_FACES: usize = super::built::FACES;
+pub const MAX_FONTS_PARAM: usize = super::built::FONTS_PARAM;
 const CHUNK: usize = 16 * 1024;
 
 /// The glyph formats this build draws, a bit a `glyph_pack` format:
 /// coverage strikes (`a1`, `a8`) and colour bitmap strikes (`rgba8`) everywhere, colour glyphs that are pictures (`picture`, COLR)
-/// where the profile draws pictures at run time. A pack in another format
+/// where the build draws them (`run_pictures`). A pack in another format
 /// is refused as it loads (the compiler refuses the document first).
 pub const GLYPH_FORMATS: u8 = (1 << gp::FORMAT_A1)
     | (1 << gp::FORMAT_A8)
     | (1 << gp::FORMAT_RGBA8)
-    | if super::tier::ACTIVE.sharpness == super::profile::SHARP_RUNTIME {
+    | if super::built::has(super::caps::CAP_RUN_PICTURES) {
         1 << gp::FORMAT_PICTURE
     } else {
         0

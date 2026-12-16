@@ -47,7 +47,7 @@
 //! is broken where pages are laid out (`Tree::page_end`, an unforced
 //! break as the reference browser prints it), or refused there when it is known.
 //!
-//! Capability `paged` (`profile::CAP_PAGED`): the command line and the WPT
+//! Capability `paged` (`caps::CAP_PAGED`): the command line and the WPT
 //! runner have it. No session does, so each refuses a paged image.
 //!
 //! On a screen, `@page` and the break properties do nothing (the reference browser
@@ -554,10 +554,10 @@ impl C {
         if !self.paged || self.body == NO {
             return;
         }
-        self.needs |= profile::CAP_PAGED;
-        if !self.profile.has(profile::CAP_PAGED) {
+        self.needs |= caps::CAP_PAGED;
+        if !self.has(caps::CAP_PAGED) {
             let pos = self.els[self.body as usize].pos;
-            self.lacks(pos, profile::CAP_PAGED, msg!(b"it lays out no pages"));
+            self.lacks(pos, caps::CAP_PAGED, msg!(b"it lays out no pages"));
             return;
         }
         let body = self.body;

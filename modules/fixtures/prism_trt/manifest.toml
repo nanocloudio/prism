@@ -42,7 +42,7 @@ features = []
 # its exit code on `exit`.
 #
 # Params: fonts, the glyph packs' paths, comma-separated (chunked; the
-# build's profile's `max_faces` of them).
+# build's `max_faces` of them).
 
 [[resources]]
 requires_contract = "fs"

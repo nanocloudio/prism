@@ -11,20 +11,20 @@ use fluxor_abi as abi;
 
 use fluxor_rt::*;
 
+#[path = "../../common/built.rs"]
+pub mod built;
+#[path = "../../common/caps.rs"]
+pub mod caps;
 #[path = "../../common/draw.rs"]
 pub mod draw;
 #[path = "../../common/fonts.rs"]
 pub mod fonts;
-#[path = "../../common/profile.rs"]
-pub mod profile;
 #[path = "../../common/shape.rs"]
 pub mod shape;
 #[path = "../../common/tables.rs"]
 pub mod tables;
 #[path = "../../common/text_out.rs"]
 pub mod text_out;
-#[path = "../../common/tier.rs"]
-pub mod tier;
 use draw::fixed;
 
 use text_out::Out;

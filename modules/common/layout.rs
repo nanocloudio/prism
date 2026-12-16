@@ -35,6 +35,7 @@
     reason = "`Ord::clamp` is outlined with its panic at opt level z, which a PIC module cannot link: box and index clamps"
 )]
 
+use super::caps::{CAPACITIES, C_EFFECTS, C_EXT, C_FLEX, C_FLOATS, C_NODES, C_SPLITS, C_TEXT};
 use super::document::{
     Decor, Grad, Shadow, Stop, CPF_EVENODD, CPF_X_PCT, CPF_Y_PCT, CP_CIRCLE, CP_INSET, CP_PATH,
     FLOW_REVERSE, FLOW_WRAP, FLOW_WRAP_REVERSE, JC_AROUND, JC_BETWEEN, JC_CENTER, JC_END,
@@ -53,7 +54,6 @@ use super::draw::fixed::quot;
 use super::draw::{dev, snap, Arr, DrawList, Op, Rect, Rgba, FX, FX_LAYER, FX_SAVE, SIDE_ALL};
 #[cfg(feature = "groups")]
 use super::draw::{FX_MASK, FX_MASK_LUM};
-use super::profile::{CAPACITIES, C_EFFECTS, C_EXT, C_FLEX, C_FLOATS, C_NODES, C_SPLITS, C_TEXT};
 use super::tables::{Block, Table};
 use core::cell::Cell;
 use core::mem::size_of;
@@ -754,7 +754,7 @@ pub struct Work {
 }
 
 impl Work {
-    /// Bytes its tables take for one of each capacity (`profile::C_*`).
+    /// Bytes its tables take for one of each capacity (`caps::C_*`).
     pub const EACH: [u32; CAPACITIES] = {
         let mut e = block::FlowState::EACH;
         e[C_NODES] = size_of::<sizes::Memo>() as u32;
@@ -889,7 +889,7 @@ pub struct Unbroken;
 /// Whether this build lays out pages (`Tree::page`): the CLI and
 /// prism_wpt do; elsewhere the paged paths fold away, and a session
 /// refuses a paged image by the capability.
-pub const PAGED: bool = super::tier::ACTIVE.has(super::profile::CAP_PAGED);
+pub const PAGED: bool = super::built::has(super::caps::CAP_PAGED);
 
 /// `Tree::sep` while a layout's first placing looks for clearance.
 const ARMED: u16 = NONE - 1;
@@ -901,7 +901,7 @@ type Shadows = [Shadow; MAX_SHADOWS];
 type ClipShape = (u8, [Size; 5]);
 
 impl Tree {
-    /// Bytes its tables take for one of each capacity (`profile::C_*`).
+    /// Bytes its tables take for one of each capacity (`caps::C_*`).
     pub const EACH: [u32; CAPACITIES] = {
         let mut e = Text::EACH;
         e[C_NODES] = (size_of::<Node>() + size_of::<u16>()) as u32;

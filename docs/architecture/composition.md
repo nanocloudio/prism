@@ -48,7 +48,8 @@ it, and the compiler does not change.
 ### A panel
 
 A document image is built once on your host, with the compiler checking it
-against the `panel` profile. The core of the device graph is three modules:
+against what the device's session has and holds. The core of the device graph is
+three modules:
 
 - a surface-traits module that reports the panel's size;
 - `prism_session`, built as the `text_media` variant, with the image and a glyph

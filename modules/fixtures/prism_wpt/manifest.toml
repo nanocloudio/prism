@@ -2,7 +2,7 @@ version = "0.1.0"
 hardware_targets = ["bcm2712", "linux"]
 
 # Built for size: it links layout and Fluxor's rasteriser, as the
-# interactive session does. The compiler is a module of its own beside it
+# `whole` session does. The compiler is a module of its own beside it
 # (`prism_compile` as a service): with it, the oracle passed Fluxor's 512
 # KiB module image (539,664 B, 2026-12-01). It runs a suite, so throughput
 # is not what anything waits on.
@@ -12,8 +12,8 @@ opt_level = "z"
 # What a build holds is its variant's: `whole` (the default), every
 # capability the module uses, or `text_media`, only those every build has,
 # which a graph selects with `variant: text_media`. A batch runs for one
-# profile: the case's files are compiled for it (`profile`), and laid out
-# and drawn with its capacities (`modules/common/profile.rs`).
+# set: the case's files are compiled for it (`session`), and laid out
+# and drawn with its capacities (`modules/common/caps.rs`).
 [[variant]]
 name = "whole"
 features = [
@@ -38,7 +38,7 @@ features = []
 # takes the answer on `compiled`: the image as its body, or a failure's
 # outcome (FAILED, NOT_FOUND, TOO_LARGE) with the diagnostics. The graph
 # gives the compiler
-# the profile, the WPT checkout as `root`, the user agent's generic
+# the set, the WPT checkout as `root`, the user agent's generic
 # families, scale 1, the 800 x 600 viewport and a step budget.
 #
 # A case line (written by the driver):
@@ -48,7 +48,7 @@ features = []
 # numbers are the WPT `fuzzy` the pair allows (largest channel difference,
 # pixels differing; all 0 for exact); `lhs` and `rhs` are absolute paths.
 # Each file is compiled at an 800 x 600 viewport, ratio 1, for the build's
-# profile, drawn by Fluxor's rasteriser, and compared as 8-bit RGB.
+# set, drawn by Fluxor's rasteriser, and compared as 8-bit RGB.
 #
 # A verdict line: `<V> <detail>`, V one of P (pass), F (fail, or a refusal
 # without a location), R (refused with a location), T (stopped on a bound:

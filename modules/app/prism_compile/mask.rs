@@ -417,7 +417,7 @@ impl C {
             self.error(l.at, why);
             return None;
         }
-        if !self.takes(l.at, profile::CAP_GROUPS, msg!(b"a `mask`")) {
+        if !self.takes(l.at, caps::CAP_GROUPS, msg!(b"a `mask`")) {
             return None;
         }
         if !self.draws(vd::OP_MASK | vd::OP_LAYER) {
@@ -439,7 +439,7 @@ impl C {
         if let Some((a, b)) = bg::url_in(v) {
             if !self.takes(
                 l.at,
-                profile::CAP_RASTER,
+                caps::CAP_RASTER,
                 msg!(b"a `mask-image` named by `url()`"),
             ) {
                 return None;

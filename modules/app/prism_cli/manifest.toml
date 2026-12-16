@@ -1,10 +1,9 @@
 version = "0.1.0"
 hardware_targets = ["bcm2712", "linux"]
 
-# What a build holds is its variant's: `whole` (the default), every
-# capability the module uses, or `text_media`, only those every build has
-# (`--profile panel`); its capacities (`modules/common/profile.rs`) size
-# the module.
+# What a build holds is its variant's: there is one, every capability the
+# module uses. Of each capacity it holds what a session on a host does
+# (`modules/common/caps.rs`, `HOST`).
 [[variant]]
 name = "whole"
 features = [
@@ -13,10 +12,6 @@ features = [
     "smil", "run_pictures",
 ]
 default = true
-
-[[variant]]
-name = "text_media"
-features = []
 
 # The `prism` command line's module: argv arrives as
 # params, composed by Fluxor's applet verbs, and the

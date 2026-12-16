@@ -36,12 +36,21 @@ params:
   scales:
     type: string
     default: "1"
-  # The tier profile the image is compiled for (`panel` or `interactive`,
-  # modules/common/profile.rs): the capacities of the session that will
-  # run it. A session refuses an image that needs more than it has.
-  profile:
+  # The capability set of the session that will run the image, by the name
+  # of its `variant:` (`whole` or `text_media`). A document that needs a
+  # capability it lacks is refused here with its location.
+  session:
     type: string
-    default: interactive
+    default: whole
+  # What the session that will run it holds, where its graph states it:
+  # `<name>=<figure>`, comma-separated, as the session's params are named
+  # (`max_nodes=76,doc_bytes=3868`). A graph states each figure once, as a
+  # param of its own, and passes it to both. Of a capacity not given, what a
+  # session on a host holds by default; a graph for a chip states them all.
+  # A document that needs more is refused here with its location.
+  capacities:
+    type: string
+    default: ""
   # What the build writes: `image` (the document image), `paths` (its
   # path pack, `VideoDraw` PATH_PACK: every picture's paths, for a consumer
   # to hold in place, as a panel's driver holds it through a `pack` param;
@@ -60,7 +69,7 @@ params:
     default: ""
   # The draw consumer's operations, as its port's `ops` facts name them
   # (comma-separated; empty: every one). What it lacks is lowered (pictures
-  # baked at the profile's ratios, `currentColor` resolved) or refused with
+  # baked at each of `scales`, `currentColor` resolved) or refused with
   # its location.
   ops:
     type: string
@@ -103,7 +112,8 @@ modules:
     input: ${param:input}
     fonts: ${param:fonts}
     scales: ${param:scales}
-    profile: ${param:profile}
+    session: ${param:session}
+    capacities: ${param:capacities}
     emit: ${param:emit}
     pictures: ${param:pictures}
     ops: ${param:ops}

@@ -35,8 +35,8 @@ pub mod interact;
 pub mod layout;
 #[path = "../../common/model.rs"]
 pub mod model;
-// The tier profile, from the model contract that mounts it.
-use model::{profile, tables, tier};
+// What the build has, from the model contract that mounts it.
+use model::{built, caps, tables};
 #[path = "../../common/shape.rs"]
 pub mod shape;
 
@@ -81,15 +81,7 @@ struct Feed {
     held: tables::Held<HELD>,
 }
 
-/// What it holds: as many records as a session on a host whose graph does
-/// not say, or the panel profile's.
-static HOLDS: [u32; profile::CAPACITIES] = if tier::ACTIVE.rasterises {
-    profile::HOST
-} else {
-    profile::capacities(&profile::PANEL)
-};
-
-const HELD: usize = tables::bytes_of(&HOLDS, &[], Model::item_bytes(&HOLDS));
+const HELD: usize = tables::bytes(&[], Model::item_bytes(&tables::HOLDS));
 
 const STATE_SIZE: usize = core::mem::size_of::<Feed>();
 fluxor_rt::module_facts! { state: Feed }
@@ -294,7 +286,7 @@ pub unsafe extern "C" fn module_new(
         }
         ptr::write_bytes(state, 0, STATE_SIZE);
         let s = &mut *(state as *mut Feed);
-        let mut b = s.held.block_of(&HOLDS);
+        let mut b = s.held.block();
         s.model.carve(&mut b);
         if !b.whole() {
             return -4;

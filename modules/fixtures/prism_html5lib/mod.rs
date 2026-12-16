@@ -51,6 +51,8 @@ macro_rules! msg {
     };
 }
 
+#[path = "../../common/caps.rs"]
+pub mod caps;
 #[path = "../../app/prism_compile/compile.rs"]
 pub mod compile;
 #[path = "../../common/document.rs"]
@@ -59,8 +61,6 @@ pub mod document;
 pub mod media;
 #[path = "../../common/messages.rs"]
 pub mod messages;
-#[path = "../../common/profile.rs"]
-pub mod profile;
 #[path = "../../common/shape.rs"]
 pub mod shape;
 

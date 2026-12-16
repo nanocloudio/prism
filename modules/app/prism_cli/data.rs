@@ -15,7 +15,7 @@
 //!
 //! What the model cannot hold is refused, never truncated: a value or
 //! field past its text bound, more values, lists, records or fields than
-//! the profile's model holds (`model.rs`, Bounds), a non-integer number, a
+//! the model holds (`model.rs`, Bounds), a non-integer number, a
 //! nested object. The refusal names the key and the bound.
 
 use super::model::{self, Model, MAX_FIELDS, VALUE_TEXT};

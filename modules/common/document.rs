@@ -120,7 +120,7 @@ pub const H_EXPRS: usize = 28;
 pub const H_EXPRS_LEN: usize = 32;
 pub const H_STRINGS: usize = 36;
 pub const H_STRINGS_LEN: usize = 40;
-/// The capabilities the document needs (u32, `profile::CAP_*`).
+/// The capabilities the document needs (u32, `caps::CAP_*`).
 pub const H_NEEDS: usize = 44;
 /// The capacities the record below gives a floor for, not a bound (u32, bit
 /// `k` for entry `k`): how many items of a windowed list are instantiated,
@@ -194,7 +194,7 @@ pub const H_PAGE_COUNT: usize = 144;
 pub const H_PAGES: usize = 148;
 pub const MAX_PAGES: usize = 32;
 /// What the document needs of each capacity, at its templates' `data-max`
-/// bounds: one record, a u32 each, in the order of `profile::C_*`.
+/// bounds: one record, a u32 each, in the order of `caps::C_*`.
 pub const H_CAPACITIES: usize = 152;
 pub const CAPACITIES: usize = 21;
 /// The most monolithic boxes (`contain: size`) a paged document holds.
@@ -203,8 +203,8 @@ pub const MAX_MONO: usize = 8;
 // --- Media -----------------------------------------------------------------
 
 pub const MEDIA: usize = 20;
-/// The most media elements an image holds (a profile holds fewer:
-/// `Profile::max_media`).
+/// The most media elements an image holds (a session holds as many
+/// as its `max_media` says).
 pub const MAX_MEDIA: usize = 4;
 pub const MF_AUTOPLAY: u8 = 1;
 pub const MF_LOOP: u8 = 2;
@@ -750,7 +750,7 @@ pub const CLIP_ON: u8 = 16;
 /// Most colour stops a gradient has (two positions make two).
 pub const MAX_STOPS: usize = 8;
 /// Most gradients a document draws, each told apart by its geometry and
-/// stops (the boxes painting one share it): a profile's tree holds its
+/// stops (the boxes painting one share it): a session's tree holds its
 /// `effect_entries`, and the compiler refuses a document that draws more.
 pub const MAX_GRADIENTS: usize = 32;
 /// A gradient's kind (CSS Images 3 §3, 4 §3.3), in `Grad::kind` bits 0-1,
@@ -2328,7 +2328,7 @@ impl<'a> Doc<'a> {
         u32_at(&self.b, H_FOCUS_WIDTH) as i32
     }
 
-    /// The capabilities the document needs (`profile::CAP_*`).
+    /// The capabilities the document needs (`caps::CAP_*`).
     pub fn needs(&self) -> u32 {
         u32_at(&self.b, H_NEEDS)
     }

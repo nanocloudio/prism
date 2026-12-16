@@ -1,4 +1,5 @@
-# `prism check`: the document compiled for the interactive profile; its
+# `prism check`: the document compiled for the session `--session` and
+# `--capacities` describe, by default the whole set on a host; its
 # diagnostics on stderr, exit 0 when it is admitted and 1 when refused.
 # --font, given any number of times: each font baked into its own glyph
 # pack at launch (`@font_baker`, cached by content), the packs the
@@ -41,6 +42,15 @@ params:
   font_sizes:
     type: string
     default: "16"
+  # The session it is checked for: its build's `variant:`, and what its
+  # graph states it holds.
+  session:
+    type: string
+    default: whole
+    values: [whole, text_media]
+  capacities:
+    type: string
+    default: ""
 
 assets:
   - name: font.gpk
@@ -57,6 +67,8 @@ modules:
     viewport: "${param:width}x${param:height}"
   - name: compiler
     type: prism_compile
+    session: ${param:session}
+    capacities: ${param:capacities}
     input: ${param:input}
     scales: ${param:scale}
     font_packs: ${asset:font.gpk}

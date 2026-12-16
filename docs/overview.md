@@ -10,20 +10,21 @@ split decides which machine can run it, and Prism lets you choose.
 
 - [guides/running.md](guides/running.md): build the modules, draw a page with the `prism` command, and run the compiler as a graph of its own
 - [architecture/design.md](architecture/design.md): the split between compiler and session, the document image, and the frame cycle
-- [architecture/tiers.md](architecture/tiers.md): how one engine fits a panel and a browser, and what each tier admits
+- [architecture/capabilities.md](architecture/capabilities.md): how one engine fits a panel and a browser, and what decides whether a session draws a document
 
 ## Architecture
 
 How Prism works. These are the authoritative references.
 
 - [architecture/design.md](architecture/design.md): the compiler, the document image, the session, fonts and resolution independence
-- [architecture/tiers.md](architecture/tiers.md): profiles, capacities and capabilities, admission, and refusals
+- [architecture/capabilities.md](architecture/capabilities.md): capabilities, capacities and the surface, admission, and refusals
 - [architecture/composition.md](architecture/composition.md): modules and graphs, front ends, the loader and relay, and three products built from the same modules
 - [architecture/application-model.md](architecture/application-model.md): how an application binds data to a document and receives commands
 
 ## Guides
 
-- [guides/running.md](guides/running.md): the `prism` command, the panel tier, and the compiler as a graph
+- [guides/running.md](guides/running.md): the `prism` command, checking a document for a device, and the compiler as a graph
+- [guides/devices.md](guides/devices.md): picking a session build for a device, and the figures its graph states
 - [guides/fonts.md](guides/fonts.md): supplying fonts, in the command and in a graph
 
 ## Reference

@@ -36,8 +36,8 @@ pub mod interact;
 pub mod layout;
 #[path = "../../common/model.rs"]
 pub mod model;
-// The tier profile, from the model contract that mounts it.
-use model::{profile, tables, tier};
+// What the build has, from the model contract that mounts it.
+use model::{built, caps, tables};
 #[path = "../../common/shape.rs"]
 pub mod shape;
 use shape::{bidi, segment};

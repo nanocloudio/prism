@@ -45,7 +45,7 @@ markup:
 The compiler turns each binding into expressions and conditions in the image,
 so binding costs nothing at run time that the document did not already ask for.
 `data-max` is what lets the compiler know the largest tree a template can
-produce, and so refuse a document that could outgrow its profile.
+produce, and so refuse a document that could outgrow its session.
 
 A graph builds the document as an asset and names it to the session:
 

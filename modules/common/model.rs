@@ -66,25 +66,25 @@
 //!
 //! # Bounds
 //!
-//! The contract is bounded on every tier, so a panel can state
-//! what it holds and a producer can size to it. By profile (`profile.rs`);
+//! The contract is bounded in every build, so a device can state
+//! what it holds and a producer can size to it. By build (`built.rs`);
 //! of a list's records and a field's text a session holds what its
 //! `max_items` and `item_text` say, and drops what is past them:
 //!
-//! | Bound | panel | interactive |
+//! | Bound | `text_media` | `whole` |
 //! |---|---|---|
 //! | Named values (`MAX_VALUES`) | 32 | 32 |
 //! | A value's text (`VALUE_TEXT`) | 64 bytes | 64 bytes |
 //! | Lists (`MAX_LISTS`) | 4 | 4 |
 //! | Records sent of a list (`MAX_ITEMS`; longer lists are windows) | 32 | 64 |
 //! | Text fields a record (`MAX_FIELDS`) | 2 | 2 |
-//! | A field's text (`ITEM_TEXT`) | 24 bytes | 64 bytes |
+//! | A field's text (`ITEM_TEXT`) | 64 bytes | 64 bytes |
 //! | A message's payload (`MAX_PAYLOAD`) | 7 + `ITEM_TEXT` | 7 + `ITEM_TEXT` |
 //! | A list's total (`model.total`) | 2^32 - 1 | 2^32 - 1 |
 //!
 //! Nothing in the contract is unbounded or resident on the session's side:
 //! no host object, no reference the application holds into the session, no
-//! query answered synchronously. Those belong to a browser-class tier's own
+//! query answered synchronously. Those belong to a browser's own
 //! contracts, not this one.
 //!
 //! This file is self-contained (no `super::` imports) so a producer in
@@ -134,24 +134,24 @@ pub const VIDEO_KEY: u32 = key(b"video");
 pub const VIDEO_W: u32 = key(b"video.w");
 pub const VIDEO_H: u32 = key(b"video.h");
 
-// The capacities follow the build's tier profile, so a
-// producer and the session built in the same variant agree. `profile.rs`
-// and `tier.rs` sit beside this file and import nothing else, so mounting
+// The capacities follow what the build has, so a
+// producer and the session built in the same variant agree. `caps.rs`
+// and `built.rs` sit beside this file and import nothing else, so mounting
 // them here keeps this file self-contained.
+#[path = "built.rs"]
+pub mod built;
+#[path = "caps.rs"]
+pub mod caps;
 #[allow(
     clippy::duplicate_mod,
     reason = "fixed.rs is generic types only; model.rs mounts its own copy so this file stays self-contained"
 )]
 #[path = "fixed.rs"]
 pub mod fixed;
-#[path = "profile.rs"]
-pub mod profile;
 #[path = "tables.rs"]
 pub mod tables;
-#[path = "tier.rs"]
-pub mod tier;
+use caps::{CAPACITIES, C_ITEMS, C_ITEM_TEXT};
 use fixed::Arr;
-use profile::{CAPACITIES, C_ITEMS, C_ITEM_TEXT};
 use tables::{Block, Table};
 
 pub const MAX_VALUES: usize = 32;
@@ -160,8 +160,8 @@ pub const MAX_LISTS: usize = 4;
 pub const MAX_FIELDS: usize = 2;
 /// Most records of a list an application sends at a time (a longer list
 /// goes as a window of it) until a `model.want` asks for more: what its
-/// build's profile holds. A session may hold more (`max_items`).
-pub const MAX_ITEMS: usize = tier::ACTIVE.max_items;
+/// build takes. A session may hold more (`max_items`).
+pub const MAX_ITEMS: usize = built::LIST_ITEMS;
 /// Most bytes of text one item's field is sent as.
 pub const ITEM_TEXT: usize = 64;
 

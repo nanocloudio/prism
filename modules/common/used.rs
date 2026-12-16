@@ -3,12 +3,12 @@
 //! compiler's figures. `prism_wpt` compares every document it draws with
 //! its own record; no session calls this.
 
-use super::super::document::Doc;
-use super::super::draw::DrawList;
-use super::super::profile::{
+use super::super::caps::{
     CAPACITIES, C_DEPTH, C_DOC_BYTES, C_EFFECTS, C_EXT, C_FACES, C_FLEX, C_FLOATS, C_FONTS,
     C_GLYPHS, C_IMAGES, C_MEDIA, C_NODES, C_OPS, C_SEGMENT, C_SHAPED, C_SPLITS, C_STOPS, C_TEXT,
 };
+use super::super::document::Doc;
+use super::super::draw::DrawList;
 use super::{Kind, Tree, BOX_ONLY, NONE, NO_WINDOW};
 
 /// The first capacity `doc`'s frame, composed in `t` and painted in

@@ -82,8 +82,8 @@ must name the same packs in the same order:
     fonts: "${asset:body.gpk},${asset:bold.gpk},${asset:mono.gpk}"
 ```
 
-A profile limits how many faces a document uses: one on the panel tier, eight
-on the interactive tier.
+A session loads one glyph pack in the `text_media` build and eight in `whole`, so
+that is how many faces a document for it uses.
 
 ## Generic families
 
@@ -115,7 +115,7 @@ families: name the font with `@font-face` there.
 - **A panel.** The panel driver holds the pack in flash and the session draws
   from it in place. The pack is a build artefact, like the document image.
 - **A host or a browser.** The session reads the pack as an asset of the graph.
-  The interactive tier holds up to 64 MiB of packs read from files.
+  It holds up to 64 MiB of them unless the graph says otherwise (`pack_bytes`).
 
 [../architecture/design.md](../architecture/design.md) explains why fonts are
 baked rather than loaded.

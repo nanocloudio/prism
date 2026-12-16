@@ -1,7 +1,7 @@
 # `prism inspect --net`: inspect.linux.yaml's graph,
 # and the loader the compiler fetches a document's http(s) URLs through,
 # wired as render-net.linux.yaml wires it (`--allow` narrows the origins,
-# `--trust` names the https anchors). Interactive profile only.
+# `--trust` names the https anchors).
 # --font, given any number of times: each font baked into its own glyph
 # pack at launch (`@font_baker`, cached by content), the packs the
 # compiler binds `@font-face` rules to. With none, no pack: a document

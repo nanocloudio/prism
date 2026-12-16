@@ -24,7 +24,7 @@
 //! lists, `transition: all` over properties of other classes that change
 //! under a condition, `color` on a box whose descendants inherit it,
 //! animations on `body` (its background is the canvas's) and inline
-//! boxes, and a profile without the `animations` capability.
+//! boxes, and a session without the `animations` capability.
 
 use super::*;
 
@@ -1167,7 +1167,7 @@ impl C {
         self.errors = errors;
         if !self.takes(
             pos,
-            profile::CAP_ANIMATIONS,
+            caps::CAP_ANIMATIONS,
             msg!(b"CSS animations and transitions"),
         ) {
             return PLAN0;

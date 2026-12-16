@@ -1118,9 +1118,9 @@ impl C {
                 return false;
             }
         }
-        // A profile that draws no text loads no packs; its text is refused
+        // A session that draws no text loads no packs; its text is refused
         // where it stands.
-        if !self.profile.has(profile::CAP_TEXT) {
+        if !self.has(caps::CAP_TEXT) {
             return false;
         }
         self.error(
@@ -1955,7 +1955,7 @@ impl C {
             );
         }
         if nfaces == 0 {
-            if wants_text && self.profile.has(profile::CAP_TEXT) {
+            if wants_text && self.has(caps::CAP_TEXT) {
                 match barrier {
                     Some(b) => self.error_span(el.pos, UNRESOLVED, b, b""),
                     // Its first face is an `@font-face` the build has no
@@ -2175,7 +2175,7 @@ impl C {
                     // hyphen (a session that shapes, as the reference
                     // browser): no later face may have it.
                     let hyphen = c0 == 0x2011
-                        && self.profile.has(profile::CAP_SHAPING)
+                        && self.has(caps::CAP_SHAPING)
                         && first(listed).is_none()
                         && self
                             .f
@@ -2453,7 +2453,7 @@ impl C {
     /// a cluster is drawn from one face, picked by its first character and
     /// its presentation (UTS #51; a colour face for an emoji).
     pub(super) fn check_text(&mut self, e: u16, t: Span) {
-        if !self.profile.has(profile::CAP_TEXT) {
+        if !self.has(caps::CAP_TEXT) {
             return;
         }
         let ix = self.els[e as usize].font_ix as usize;
@@ -2568,7 +2568,7 @@ impl C {
             k += used.max(1);
         }
         if complex {
-            self.needs |= profile::CAP_SHAPING;
+            self.needs |= caps::CAP_SHAPING;
         }
     }
 
@@ -2605,7 +2605,7 @@ impl C {
     /// paragraph whose bidi levels the compiler resolves (`levels.rs`) and
     /// the session takes (`inline.rs`, `take_levels`, `paint_bidi`), if it
     /// cannot: it must be a paragraph of text alone, as long as the
-    /// profile resolves, drawn glyph after glyph in visual order (nothing a
+    /// session resolves, drawn glyph after glyph in visual order (nothing a
     /// line spreads, cuts or hangs).
     fn bidi_refusal(&self, e: u16, s: &[u8]) -> Option<&'static [u8]> {
         if !self.text_alone(e) {
@@ -2621,7 +2621,7 @@ impl C {
     /// refused at `pos` where it does not.
     pub(super) fn long_para(&mut self, pos: u32, n: usize) -> bool {
         n <= 64
-            || self.takes(pos, profile::CAP_BIDI_LAYOUT, msg!(b"a paragraph whose bidi levels Prism resolves (right-to-left text, or a right-to-left paragraph) of more than 64 characters"))
+            || self.takes(pos, caps::CAP_BIDI_LAYOUT, msg!(b"a paragraph whose bidi levels Prism resolves (right-to-left text, or a right-to-left paragraph) of more than 64 characters"))
     }
 
     /// Why text element `e`, a paragraph of `n` items (`shy`: holding a
@@ -2812,8 +2812,8 @@ impl C {
                 return Some(msg!(b"a character in a script Prism does not shape yet (it shapes Latin, Greek, Cyrillic, Han, kana, Bopomofo, Hangul syllables, Ethiopic, Hebrew, Braille, Arabic, Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam, Balinese and Tai Tham, horizontally)"));
             }
             if script.complex() {
-                if !self.profile.has(profile::CAP_SHAPING) {
-                    return Some(msg!(b"text in a script of the complex shapers (Arabic, the Indic scripts, Balinese, Tai Tham), which this profile does not shape (its session is built without them)"));
+                if !self.has(caps::CAP_SHAPING) {
+                    return Some(msg!(b"text in a script of the complex shapers (Arabic, the Indic scripts, Balinese, Tai Tham), which this session does not shape (it is built without them)"));
                 }
                 if let Some(msg) = text.apart {
                     return Some(msg);
@@ -2867,8 +2867,7 @@ impl C {
             // as the reference browser draws it, where the session shapes
             // (`shape::COMPLEX`).
             let first = self.f.pack(font.faces[0] as usize)?;
-            let hyphen =
-                c[0] == 0x2011 && first.has(0x2010) && self.profile.has(profile::CAP_SHAPING);
+            let hyphen = c[0] == 0x2011 && first.has(0x2010) && self.has(caps::CAP_SHAPING);
             return (!hyphen).then_some(MISSING);
         };
         let pack = self.f.pack(x as usize)?;
@@ -2964,8 +2963,8 @@ impl C {
             }
         }
         if pack.format == gp::FORMAT_PICTURE {
-            if !self.profile.has(profile::CAP_RUN_PICTURES) {
-                return Some(msg!(b"a colour glyph drawn as a picture (a `format: picture` pack, COLR), which this profile does not draw: it draws colour glyphs from bitmap strikes only (`format: rgba8`, CBDT); Fluxor's `font_bake` cannot yet bake COLR to rgba8"));
+            if !self.has(caps::CAP_RUN_PICTURES) {
+                return Some(msg!(b"a colour glyph drawn as a picture (a `format: picture` pack, COLR), which this session does not draw: it draws colour glyphs from bitmap strikes only (`format: rgba8`, CBDT); Fluxor's `font_bake` cannot yet bake COLR to rgba8"));
             }
             // Each glyph the cluster shapes to must have its colour drawing:
             // `font_bake` leaves out one it cannot draw (a gradient, F-6),

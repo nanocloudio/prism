@@ -35,13 +35,14 @@ default = true
 # SHA-256, so the compiler reads each `src` too. The session takes the same
 # packs in the same order. scales, the device pixel ratios the build serves
 # (default "1"): every size text is drawn at must have a strike at each.
-# profile, the tier profile the image is compiled for (`panel` or
-# `interactive`, default `interactive`; modules/common/profile.rs): the
-# image must fit that profile's session capacities.
-# capacities, what the session the image is for holds where that is less
-# (`<name>=<figure>`, comma-separated, named as the session's params); a
-# session that asks while it runs says so in its calls
-# (modules/common/front_end.rs).
+# session, the capability set of the session the image is for, by the name
+# of its variant (`whole`, the default, or `text_media`): a document that
+# needs a capability it lacks is refused.
+# capacities, what that session holds (`<name>=<figure>`, comma-separated,
+# named as the session's params); of one not given, what a session on a
+# host holds by default (modules/common/caps.rs, `HOST`). A document
+# that needs more is refused. A session that asks while it runs says both
+# in its calls (modules/common/front_end.rs).
 # ua_generic, the user agent's settings for generic families:
 # comma-separated `<generic>[+<generic>...]=<sha256>[+<sha256>...]`, each
 # a CSS generic family (`serif`, `sans-serif`, `monospace`, ...) or `default` (the

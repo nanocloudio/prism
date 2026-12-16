@@ -886,7 +886,7 @@ impl C {
                     let at = if l.at != 0 { l.at } else { el.pos };
                     if !self.takes(
                         at,
-                        profile::CAP_RASTER,
+                        caps::CAP_RASTER,
                         msg!(b"`background-clip` other than `border-box`"),
                     ) {
                         return;
@@ -938,7 +938,7 @@ impl C {
         };
         if !self.takes(
             l.at,
-            profile::CAP_RASTER,
+            caps::CAP_RASTER,
             msg!(b"a background image named by `url()`"),
         ) {
             return;

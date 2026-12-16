@@ -24,20 +24,18 @@ use super::super::draw::{Arr, Rect};
 use super::{Kind, Tree, Work, NONE};
 
 /// Rows and columns one table lays out; past that, cells are not placed. A
-/// tier that lays out no tables (`profile::tables`) holds none: the grid
+/// build that lays out no tables (`caps::CAP_TABLES`) holds none: the grid
 /// is on the stack while a table is laid out.
-pub(super) const MAX_ROWS: usize =
-    if super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES) {
-        64
-    } else {
-        1
-    };
-pub(super) const MAX_COLS: usize =
-    if super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES) {
-        16
-    } else {
-        1
-    };
+pub(super) const MAX_ROWS: usize = if super::super::built::has(super::super::caps::CAP_TABLES) {
+    64
+} else {
+    1
+};
+pub(super) const MAX_COLS: usize = if super::super::built::has(super::super::caps::CAP_TABLES) {
+    16
+} else {
+    1
+};
 
 /// A table laid out: its columns' widths, its rows' heights and nodes, and
 /// its groups' first and last rows.
@@ -104,9 +102,9 @@ impl Tree {
             groups: [(0, 0, 0); MAX_ROWS],
             ngroups: 0,
         };
-        // A tier without tables admits no document that has one: the
+        // A build without tables admits no document that has one: the
         // layout folds away.
-        if !super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES) {
+        if !super::super::built::has(super::super::caps::CAP_TABLES) {
             return (g, 0, 0);
         }
         let (mut least, mut most) = (Arr([0i32; MAX_COLS]), Arr([0i32; MAX_COLS]));
@@ -255,7 +253,7 @@ impl Tree {
     /// Place table `i`'s groups, rows and cells. Returns its content
     /// height.
     pub(super) fn place_table(&mut self, wk: &Work, i: usize) -> i32 {
-        if !super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES) {
+        if !super::super::built::has(super::super::caps::CAP_TABLES) {
             return 0;
         }
         let content = self.content_box(i);

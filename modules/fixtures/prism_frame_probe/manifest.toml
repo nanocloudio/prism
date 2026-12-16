@@ -4,7 +4,7 @@ hardware_targets = ["bcm2712", "linux"]
 # What a build holds is its variant's: `whole` (the default), every
 # capability the module uses, or `text_media`, only those every build has,
 # which a graph selects with `variant: text_media`. The capabilities and
-# their capacities (`modules/common/profile.rs`) size and shape the
+# their capacities (`modules/common/caps.rs`) size and shape the
 # module, never the CPU it is built for.
 [[variant]]
 name = "whole"

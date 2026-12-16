@@ -110,32 +110,37 @@ input, and `diff` compares two PNG files pixel for pixel. `prism <verb> --help`
 lists a verb's options, and `--print-graph` prints the graph a command would
 run without running it.
 
-## The panel tier
+## Checking a document for a device
 
-`--profile panel` checks the document against the panel's capacities and draws
-the frame a panel graph would draw, in its RGB565 pixels:
+`check` takes the session a document is meant for: `--session`, the variant a
+graph builds it as, and `--capacities`, the figures the graph states. Without
+them it checks for the whole set on a host.
 
 ```sh
-prism hello.html --font fonts/font.ttf --font-sizes 20,32 -w 480 \
-  --profile panel -o hello-panel.png
+prism check hello.html --font fonts/font.ttf --font-sizes 20,32 \
+  --session text_media --capacities max_nodes=64,max_ops=320
 ```
 
-A document that needs more than the panel holds is refused at compile time.
-Add a table to a copy of the page and run the same command:
+A document that needs more is refused, with the place in the source. Add a
+table to a copy of the page and check it the same way:
 
 ```sh
 cp hello.html table.html
 echo '<table><tr><td>x</td></tr></table>' >> table.html
-prism table.html --font fonts/font.ttf --font-sizes 20,32 -w 480 \
-  --profile panel -o table-panel.png
+prism check table.html --font fonts/font.ttf --font-sizes 20,32 \
+  --session text_media
 ```
 
 ```text
-/tmp/prism-demo/table.html:11:1: error: the `panel` profile lacks `tables`: it lays out no tables
+/tmp/prism-demo/table.html:11:1: error: the session lacks `tables`: it lays out no tables
+/tmp/prism-demo/table.html:11:8: error: the session lacks `tables`: it lays out no tables
+/tmp/prism-demo/table.html:11:8: error: the session lacks `tables`: it lays out no tables
 ```
 
-The same document draws on the interactive tier, which has tables.
-[architecture/tiers.md](../architecture/tiers.md) lists what each tier holds.
+The same document draws on the whole set, which has tables. To see what a
+panel shows of a document its session admits, draw it with `--pixels rgb565`.
+[devices.md](devices.md) goes on from here: choosing a build for a device, and
+finding the figures its graph states.
 
 ## The compiler as a graph
 
@@ -290,6 +295,7 @@ it runs.
 ## Where next
 
 - [fonts.md](fonts.md): how fonts reach a document, in the command and in a graph
+- [devices.md](devices.md): picking a build and stating figures for a document
 - [architecture/design.md](../architecture/design.md): what the compiler and the session each do, and why
 - [architecture/composition.md](../architecture/composition.md): the modules and the graphs they make
 - [reference/modules.md](../reference/modules.md): every module and its ports

@@ -6,12 +6,12 @@
 //! own in the module's read-only data: hundreds, over the tree, the draw list and the
 //! session's buffers. `Arr` is a fixed array indexed as its slice is, and
 //! `Slice` a borrowed slice; out of range is a fault as before, through
-//! one cold function (`out_of_range`). Measured on the interactive session
+//! one cold function (`out_of_range`). Measured on the whole session
 //! (2026-12-05): 511 panic locations down to 186, 8.5 KB of Thumb code and data.
 //!
 //! Mounted by each file that uses it (`draw.rs`, which the layout, the
 //! draw encoder and the session reach it through, `document.rs`,
-//! `shape.rs`, `model.rs`), as `profile.rs` is: those files are mounted by
+//! `shape.rs`, `model.rs`), as `caps.rs` is: those files are mounted by
 //! different sets of modules, and none imports the others.
 
 /// A fixed array, indexed as its slice is.

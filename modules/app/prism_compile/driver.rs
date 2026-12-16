@@ -1,7 +1,7 @@
 //! The compiler's driver: reads a document's files through the FS contract
 //! and compiles them (`compile.rs`) into a document image, one step at a
 //! time. `prism_compile` runs it on the build host as a build-time stack;
-//! `prism_session` runs it on the interactive tier to compile a document
+//! `prism_session` has it run beside it to compile a document
 //! while it runs, again with an extra author
 //! stylesheet to restyle it (`style`), and again with new HTML in place of
 //! the file's (`html`), its links still beside `input`.
@@ -21,14 +21,14 @@
 //! compile. Each step does one file's worth of work.
 //!
 //! Mounted by a module root that has `abi` (`fluxor_abi`), `document`,
-//! `profile` and `shape` beside it: the compiler's sources reach them
+//! `caps` and `shape` beside it: the compiler's sources reach them
 //! through this module.
 
 use super::abi::SyscallTable;
 use super::step_read::Got;
 use fluxor_sdk::crypto::sha256::Sha256;
 
-pub(crate) use super::{abi, document, front_end, media, messages, profile, shape};
+pub(crate) use super::{abi, caps, document, front_end, media, messages, shape};
 
 #[path = "compile.rs"]
 pub mod compile;
@@ -87,15 +87,16 @@ pub const MAX_CAPACITIES_PARAM: usize = 400;
 
 pub struct Driver {
     /// The HTML file, the glyph packs (`fonts`, comma-separated paths),
-    /// the device scales the build serves and the tier profile.
+    /// the device scales the build serves and the session's capability set
+    /// (`session`).
     pub input: [u8; MAX_PATH],
     pub input_len: usize,
     pub fonts: [u8; MAX_FONTS_PARAM],
     pub fonts_len: usize,
     pub scales: [u8; 64],
     pub scales_len: usize,
-    pub profile: [u8; 16],
-    pub profile_len: usize,
+    pub session: [u8; 32],
+    pub session_len: usize,
     /// The `capacities` param: the session's figures, where its graph
     /// states them.
     pub capacities: [u8; MAX_CAPACITIES_PARAM],
@@ -1404,9 +1405,9 @@ impl Driver {
     /// Load the next glyph pack the `fonts` param names.
     fn step_packs(&mut self, sys: &SyscallTable) {
         let Some((path, n)) = self.font_path(self.item) else {
-            let profile = self.profile;
+            let session = self.session;
             self.c
-                .set_profile(crate::document::fixed::at(&profile, ..self.profile_len));
+                .set_session(crate::document::fixed::at(&session, ..self.session_len));
             self.c.set_capacities(crate::document::fixed::at(
                 &self.capacities,
                 ..self.capacities_len,

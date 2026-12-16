@@ -1,6 +1,6 @@
 //! Tables whose sizes an instance chooses.
 //!
-//! What a capacity (`profile.rs`, `C_*`) sizes is a `Table`: its entries
+//! What a capacity (`caps.rs`, `C_*`) sizes is a `Table`: its entries
 //! in one block of the module's heap, taken when the instance is made and
 //! carved here into every table it holds (`Block`). A table's length is
 //! what its instance holds of it; nothing about it is compiled in.
@@ -9,9 +9,8 @@
 //! Everywhere else a `Table` is indexed as the slice it is, out of range a
 //! fault through one cold function (`fixed::out_of_range`), as `fixed::Arr`.
 
+use super::caps::{CAPACITIES, HOST};
 use super::fixed::{at, at_mut};
-use super::profile::{capacities, CAPACITIES};
-use super::tier::ACTIVE;
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of};
 
@@ -75,7 +74,7 @@ impl<T, I: core::slice::SliceIndex<[T]>> core::ops::IndexMut<I> for Table<T> {
 }
 
 /// The instance's block, being carved: what is left of it, and how many
-/// entries its tables get (`profile::C_*`).
+/// entries its tables get (`caps::C_*`).
 pub struct Block<'a> {
     at: *mut u8,
     left: usize,
@@ -100,7 +99,7 @@ impl<'a> Block<'a> {
         }
     }
 
-    /// What the instance holds of capacity `k` (`profile::C_*`).
+    /// What the instance holds of capacity `k` (`caps::C_*`).
     pub fn held(&self, k: usize) -> usize {
         *at(self.holds, k) as usize
     }
@@ -156,14 +155,14 @@ impl<'a> Block<'a> {
 /// instance has.
 pub const PADS: usize = 48 * 8;
 
-/// What a module with no capacities of its own to state holds of each: its
-/// build's profile's.
-pub static HOLDS: [u32; CAPACITIES] = capacities(&ACTIVE);
+/// What a module with no capacities of its own to state holds of each: as
+/// a session on a host whose graph does not say.
+pub static HOLDS: [u32; CAPACITIES] = HOST;
 
 /// Bytes of the block such a module carves: tables of `each` bytes for one
 /// of each capacity, and `more` that no one capacity scales.
 pub const fn bytes(each: &[[u32; CAPACITIES]], more: usize) -> usize {
-    bytes_of(&capacities(&ACTIVE), each, more)
+    bytes_of(&HOST, each, more)
 }
 
 /// As `bytes`, for a module that holds `holds` of each.

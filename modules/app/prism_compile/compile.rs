@@ -17,15 +17,18 @@
 //! It admits what the engine does; anything
 //! else is an error naming the file, line and column.
 
+use super::caps::{
+    self, C_DEPTH, C_DOC_BYTES, C_EFFECTS, C_EXT, C_FACES, C_FLEX, C_FLOATS, C_FONTS, C_GLYPHS,
+    C_IMAGES, C_IMAGE_SIDE, C_ITEMS, C_ITEM_TEXT, C_MEDIA, C_NODES, C_OPS, C_SEGMENT, C_SHAPED,
+    C_SPLITS, C_STOPS, C_TEXT,
+};
 use super::document::*;
 use super::media;
 use super::messages;
-use super::profile::{
-    self, Profile, C_DEPTH, C_DOC_BYTES, C_EFFECTS, C_EXT, C_FACES, C_FLEX, C_FLOATS, C_FONTS,
-    C_GLYPHS, C_IMAGES, C_IMAGE_SIDE, C_ITEMS, C_ITEM_TEXT, C_MEDIA, C_NODES, C_OPS, C_SEGMENT,
-    C_SHAPED, C_SPLITS, C_STOPS, C_TEXT,
-};
 use fluxor_abi::contracts::video_draw as vd;
+
+/// The largest device pixel ratio a document is compiled for.
+const MAX_RATIO: i32 = 3;
 
 pub const MEM: usize = 256 * 1024;
 pub const MAX_FILES: usize = 16;
@@ -58,8 +61,8 @@ const MAX_DEPTH: usize = 64;
 
 const FX: i32 = 64;
 /// Most text bytes a bound model value can bring (the model's value text
-/// capacity, the same in every profile); an item field brings at most the
-/// profile's `item_text`.
+/// capacity, the same in every session); an item field brings at most the
+/// session's `item_text`.
 const VALUE_TEXT: u32 = 64;
 /// What a windowed list needs more of for each item in view, which the
 /// surface decides (`H_OPEN`).
@@ -74,7 +77,7 @@ const WINDOWED: u32 = 1 << C_NODES
     | 1 << C_ITEMS
     | 1 << C_SHAPED
     | 1 << C_IMAGES;
-const _: () = assert!(CAPACITIES == profile::CAPACITIES);
+const _: () = assert!(CAPACITIES == caps::CAPACITIES);
 
 /// Raise recorded capacity `k` to `v`.
 fn most(caps: &mut [u32; CAPACITIES], k: usize, v: u32) {
@@ -528,7 +531,7 @@ const S_OR: u8 = 9;
 const IS_NOT: u8 = 1;
 /// `:link` and `:any-link` (Selectors 4 §8.2): an `<a>` with an `href`.
 /// Prism keeps no history, so every link is unvisited and `:visited`
-/// (`f` `LINK_VISITED`) matches nothing, as for a new profile.
+/// (`f` `LINK_VISITED`) matches nothing, as before any is followed.
 const S_LINK: u8 = 10;
 const LINK_VISITED: u8 = 1;
 /// A combinator (`f`) between compounds of an `of S` run.
@@ -816,7 +819,7 @@ pub struct C {
     /// Warnings written to `diag` (which an image goes out with).
     pub warnings: u32,
     /// Whether a bound stopped the compile (elements, attributes, depth,
-    /// memory, or a capacity of the profile): a refusal of scope, not of
+    /// memory, or a capacity of the session): a refusal of scope, not of
     /// meaning, which a conformance batch counts as `T`.
     pub bounded: bool,
     /// The document is in quirks mode (no doctype, or not `html`'s), and
@@ -904,18 +907,15 @@ pub struct C {
     ncol_bg: usize,
     /// The root element's font size, fx: what `rem` is (set by `fonts`).
     pub root_fx: i32,
-    /// The tier profile the image is compiled for (`profile.rs`): the
-    /// session capacities it must fit.
-    pub profile: Profile,
-    /// That profile as it is named, before what the session the image is
-    /// for has (`set_capacities`, `set_holds`) narrowed it: which of the
-    /// two a refusal is for.
-    named: Profile,
-    /// What the session the image is for holds of each capacity, where its
-    /// graph or its call says (`set_capacities`, `set_holds`; else no
-    /// bound): at most this and the profile's.
-    held: [u32; profile::CAPACITIES],
-    /// The capabilities the document needs (`profile::CAP_*`), recorded in
+    /// The capabilities of the session the image is for (`set_session`,
+    /// `set_holds`).
+    caps: u32,
+    /// What that session holds of each capacity (`caps::C_*`): as a
+    /// session on a host, but where the graph (`set_capacities`) or the
+    /// call (`set_holds`) says; and which of them the graph does, a bit each.
+    held: [u32; caps::CAPACITIES],
+    stated: u32,
+    /// The capabilities the document needs (`caps::CAP_*`), recorded in
     /// the image (`H_NEEDS`).
     pub needs: u32,
     /// Whether a box that scrolls has a `scroll-snap-type`, and where the
@@ -1224,9 +1224,9 @@ impl C {
         self.body_none = false;
         self.body_bg = None;
         self.body_bg_cond = false;
-        self.profile = profile::INTERACTIVE;
-        self.named = profile::INTERACTIVE;
-        self.held = [u32::MAX; profile::CAPACITIES];
+        self.held = caps::HOST;
+        self.stated = 0;
+        self.build(caps::WHOLE);
         self.needs = 0;
         (self.snap_type, self.snap_align) = (false, None);
         self.ops = vd::OPS_ALL;
@@ -1241,22 +1241,35 @@ impl C {
         self.anims.reset();
     }
 
-    /// The `profile` param: the tier the image is compiled for (empty:
-    /// `interactive`).
-    pub fn set_profile(&mut self, v: &[u8]) {
+    /// The `session` param: the capability set the session the image is for
+    /// is built with, by the name of its variant (empty: `whole`).
+    pub fn set_session(&mut self, v: &[u8]) {
         let v = v.trim_ascii();
         if v.is_empty() {
             return;
         }
-        match profile::by_name(v) {
-            Some(p) => (self.profile, self.named) = (p, p),
-            None => self.error(u32::MAX, msg!(b"`profile` is `panel` or `interactive`")),
+        match caps::set(v) {
+            Some(caps) => self.build(caps),
+            None => {
+                self.err(u32::MAX);
+                self.dm(msg!(b"`session` is `whole` or `text_media`, not `"));
+                self.dw(v);
+                self.dw(b"`\n");
+            }
         }
+    }
+
+    /// The image is for a session built with `caps`: what it can do, and
+    /// the capacities its build fixes.
+    fn build(&mut self, caps: u32) {
+        self.caps = caps;
+        self.held[C_STOPS] = caps::stops(caps);
+        self.held[C_FACES] = caps::faces(caps);
     }
 
     /// The `capacities` param: what the session the image is for holds of
     /// each capacity its graph states (`<name>=<figure>`, comma-separated,
-    /// as the session's params are named), at most the profile's.
+    /// as the session's params are named).
     pub fn set_capacities(&mut self, v: &[u8]) {
         for w in v.split(|&c| c == b',').map(<[u8]>::trim_ascii) {
             if w.is_empty() {
@@ -1265,19 +1278,36 @@ impl C {
             let n = w.iter().position(|&c| c == b'=').unwrap_or(w.len());
             let name = fixed::at(w, ..n);
             let figure = int(fixed::at(w, (n + 1).min(w.len())..));
-            let k = (0..profile::CAPACITIES).find(|&k| profile::capacity_name(k) == name);
-            let set = match (k, figure) {
-                (Some(k), Some(v)) if v >= 0 => profile::state(&mut self.profile, k, v as u32),
-                _ => false,
-            };
-            if !set {
-                self.err(u32::MAX);
-                self.dw(b"`capacities` gives `");
-                self.dw(w);
-                self.dw(b"`: not a capacity and a figure its profile holds\n");
+            let k = (0..caps::CAPACITIES).find(|&k| caps::capacity_name(k) == name);
+            match (k, figure) {
+                // A build fixes these three.
+                (Some(C_STOPS | C_FACES | C_SEGMENT), _) => self.no_capacity(
+                    w,
+                    msg!(b"a session's build fixes it, and no graph states it"),
+                ),
+                (Some(k), Some(v)) if v >= 0 => {
+                    self.held[k] = v as u32;
+                    self.stated |= 1 << k;
+                }
+                (Some(_), _) => {
+                    self.no_capacity(w, msg!(b"a figure is wanted, as `max_nodes=128`"))
+                }
+                (None, _) => self.no_capacity(
+                    w,
+                    msg!(b"no param of `prism_session` names such a capacity"),
+                ),
             }
-            self.held = profile::capacities(&self.profile);
         }
+    }
+
+    /// Refuse entry `w` of `capacities`, for `why`.
+    fn no_capacity(&mut self, w: &[u8], why: &[u8]) {
+        self.err(u32::MAX);
+        self.dw(b"`capacities` gives `");
+        self.dw(w);
+        self.dw(b"`: ");
+        self.dm(why);
+        self.dw(b"\n");
     }
 
     /// What the call says of the session the image is for
@@ -1287,18 +1317,25 @@ impl C {
         let mut at = v
             .chunks_exact(4)
             .map(|w| w.try_into().map_or(0, u32::from_le_bytes));
-        self.profile.caps &= at.next().unwrap_or(0);
-        for (h, v) in self.held.iter_mut().zip(at) {
-            *h = v.min(*h);
+        self.build(self.caps & at.next().unwrap_or(0));
+        for (k, v) in at.enumerate().take(caps::CAPACITIES) {
+            let most = if matches!(k, C_STOPS | C_FACES) || self.stated >> k & 1 != 0 {
+                *fixed::at(&self.held, k)
+            } else {
+                u32::MAX
+            };
+            *fixed::at_mut(&mut self.held, k) = v.min(most);
         }
-        profile::limit(&mut self.profile, &self.held);
     }
 
-    /// Whether a figure of the profile the image is held to, `cap`, is the
-    /// session's own, below what its profile has.
-    fn sessions(&self, cap: u32) -> bool {
-        let own = profile::capacities(&self.named);
-        own.iter().zip(&self.held).any(|(&p, &h)| h == cap && h < p)
+    /// Whether the session the image is for has every capability in `caps`.
+    pub(super) fn has(&self, caps: u32) -> bool {
+        self.caps & caps == caps
+    }
+
+    /// What it holds of capacity `k`.
+    fn holds(&self, k: usize) -> usize {
+        *fixed::at(&self.held, k) as usize
     }
 
     /// The `ops` param: the operations the draw consumer declares (its
@@ -1342,53 +1379,37 @@ impl C {
     }
 
     /// Record that the document needs capability `cap`, for `what` at
-    /// `pos`; `false`, and refused there, where the profile lacks it.
+    /// `pos`; `false`, and refused there, where the session lacks it.
     pub(super) fn takes(&mut self, pos: u32, cap: u32, what: &[u8]) -> bool {
         self.needs |= cap;
-        let has = self.profile.has(cap);
+        let has = self.has(cap);
         if !has {
             self.lacks(pos, cap, what);
         }
         has
     }
 
-    /// Refuse what needs capability `cap`, which the profile lacks,
-    /// naming both: "the `panel` profile lacks `tables`: it lays out no
-    /// tables"; or the session, where its profile has it.
+    /// Refuse what needs capability `cap`, which the session the image is
+    /// for lacks: "the session lacks `tables`: it lays out no tables".
     fn lacks(&mut self, pos: u32, cap: u32, what: &[u8]) {
         self.err(pos);
-        if self.named.has(cap) {
-            self.dw(b"the session lacks `");
-        } else {
-            self.dw(b"the `");
-            let name = profile::name(&self.profile);
-            self.dw(name);
-            self.dm(msg!(b"` profile lacks `"));
-        }
-        self.dw(profile::cap_name(cap));
+        self.dw(b"the session lacks `");
+        self.dw(caps::cap_name(cap));
         self.dw(b"`: ");
         self.dm(what);
         self.dw(b"\n");
     }
 
-    /// A refusal for exceeding the profile: `what` needs `need`; the
-    /// profile's session, or the one the image is for, holds `cap`.
-    fn over_profile(&mut self, pos: u32, what: &[u8], need: u32, cap: usize) {
-        let cap = cap.min(u32::MAX as usize) as u32;
+    /// Refuse what takes more than a session holds: `what` needs `need`,
+    /// and it holds `cap`.
+    fn over(&mut self, pos: u32, what: &[u8], need: u32, cap: usize) {
         self.bounded = true;
         self.err(pos);
         self.dm(what);
         self.dw(b" (");
         self.dnum(need);
-        if self.sessions(cap) {
-            self.dw(b"); the session holds ");
-        } else {
-            self.dw(b"); the `");
-            let name = profile::name(&self.profile);
-            self.dw(name);
-            self.dm(msg!(b"` profile holds "));
-        }
-        self.dnum(cap);
+        self.dw(b"); the session holds ");
+        self.dnum(cap.min(u32::MAX as usize) as u32);
         self.dw(b"\n");
     }
 
@@ -2457,12 +2478,12 @@ impl C {
                 return None;
             }
             // Text inside the element is one level more.
-            if t.depth + 2 > self.profile.max_depth {
-                self.over_profile(
+            if t.depth + 2 > self.holds(C_DEPTH) {
+                self.over(
                     pos,
                     msg!(b"elements nest more deeply than a session lays out"),
                     (t.depth + 2) as u32,
-                    self.profile.max_depth,
+                    self.holds(C_DEPTH),
                 );
             }
             (*fixed::at_mut(&mut t.stack[..], t.depth)) = e;
@@ -6158,14 +6179,14 @@ impl C {
                 self.els[e].has_text = false;
                 self.els[e].elems = 0;
             }
-            self.needs |= profile::CAP_MEDIA;
-            if !self.profile.has(profile::CAP_MEDIA) {
+            self.needs |= caps::CAP_MEDIA;
+            if !self.has(caps::CAP_MEDIA) {
                 let what: &[u8] = if audio {
                     msg!(b"`<audio>` is played by a decoder in the graph")
                 } else {
                     msg!(b"`<video src>` is played by a decoder in the graph")
                 };
-                self.lacks(pos, profile::CAP_MEDIA, what);
+                self.lacks(pos, caps::CAP_MEDIA, what);
                 continue;
             }
             if el.tmpl != NO {
@@ -6232,12 +6253,12 @@ impl C {
                 );
                 continue;
             }
-            if self.nmedia >= self.profile.max_media.min(MAX_MEDIA) {
-                self.over_profile(
+            if self.nmedia >= self.holds(C_MEDIA).min(MAX_MEDIA) {
+                self.over(
                     pos,
                     msg!(b"more media elements than a session holds"),
                     self.nmedia as u32 + 1,
-                    self.profile.max_media,
+                    self.holds(C_MEDIA).min(MAX_MEDIA),
                 );
                 continue;
             }
@@ -7203,7 +7224,7 @@ impl C {
             // flow (its static position).
             let flow = |k: u8| matches!(k, K_ROW | K_COLUMN | K_GRID | K_STACK);
             if rtl && (flow(el.kind) || el.kind == K_TABLE) {
-                self.takes(el.pos, profile::CAP_BIDI_LAYOUT, msg!(b"it does not mirror a flex, grid or table container whose `direction` is `rtl` (its own or inherited)"));
+                self.takes(el.pos, caps::CAP_BIDI_LAYOUT, msg!(b"it does not mirror a flex, grid or table container whose `direction` is `rtl` (its own or inherited)"));
             }
             let parent_rtl = parent != NO && self.els[parent as usize].st_rtl;
             // Over-constrained in a right-to-left block: `right` wins (CSS
@@ -7856,13 +7877,13 @@ impl C {
                     );
                 }
             }
-            // A flex container lays out as many items as the profile holds
+            // A flex container lays out as many items as the session holds
             // (`layout.rs` `flex_line`); the rest would not be drawn.
             if matches!(el.kind, K_ROW | K_COLUMN) {
                 let n = self.flex_items(e as u16, false);
-                if n as usize > self.profile.max_flex {
-                    let cap = self.profile.max_flex;
-                    self.over_profile(el.pos, msg!(b"items in one flex container"), n, cap);
+                if n as usize > self.holds(C_FLEX) {
+                    let cap = self.holds(C_FLEX);
+                    self.over(el.pos, msg!(b"items in one flex container"), n, cap);
                 }
             }
             // A flex row's image sized through its ratio from a height
@@ -7925,7 +7946,7 @@ impl C {
                     a = self.els[a as usize].parent;
                 }
                 if n > MAX_HELD as u32 {
-                    self.over_profile(
+                    self.over(
                         el.pos,
                         msg!(b"blocks of text, one in another's atomic inline"),
                         n,
@@ -8112,7 +8133,7 @@ impl C {
     /// blocks in it and beside the boxes that keep off them (`block.rs`).
     /// What Prism does not do is wrap text around one: a float is
     /// block-level, and no text in its context follows it until a box
-    /// clears it. Each context places as many floats as the profile holds.
+    /// clears it. Each context places as many floats as the session holds.
     fn float_refusals(&mut self) {
         self.keyword_floats();
         self.spaces_fit();
@@ -8129,7 +8150,7 @@ impl C {
         }
         if wraps > MAX_WRAPS {
             let at = self.els[self.body as usize].pos;
-            self.over_profile(
+            self.over(
                 at,
                 msg!(b"blocks of text beside floats"),
                 wraps as u32,
@@ -8274,9 +8295,9 @@ impl C {
                     );
                 }
                 n.0 += 1;
-                if n.0 == self.profile.max_floats + 1 {
-                    let cap = self.profile.max_floats;
-                    self.over_profile(
+                if n.0 == self.holds(C_FLOATS) + 1 {
+                    let cap = self.holds(C_FLOATS);
+                    self.over(
                         ce.pos,
                         msg!(b"floats in one formatting context"),
                         n.0 as u32,
@@ -8381,18 +8402,18 @@ impl C {
             {
                 // Its lines go in the bands the floats leave, one line
                 // height for all (`block.rs` `Wrap`).
-                if self.profile.has(profile::CAP_FLOAT_WRAP) {
+                if self.has(caps::CAP_FLOAT_WRAP) {
                     match self.wrap_refusal(ci as u16) {
                         Some(why) => self.error(ce.pos, why),
                         None => {
-                            self.needs |= profile::CAP_FLOAT_WRAP;
+                            self.needs |= caps::CAP_FLOAT_WRAP;
                             n.1 += 1;
                         }
                     }
                 } else {
                     self.lacks(
                         ce.pos,
-                        profile::CAP_FLOAT_WRAP,
+                        caps::CAP_FLOAT_WRAP,
                         msg!(b"text beside a float would wrap around it: give the text `clear` or `display: flow-root`"),
                     );
                 }
@@ -10195,7 +10216,7 @@ impl C {
                     && v.split(|&c| c == b' ').any(|w| w == b"auto" || w == b"scroll")
                     && !self.takes(
                         d.pos,
-                        profile::CAP_BIDI_LAYOUT,
+                        caps::CAP_BIDI_LAYOUT,
                         msg!(b"it does not scroll a container whose `direction` is `rtl` (its scroll origin is at the right)"),
                     )
                 {
@@ -10232,8 +10253,8 @@ impl C {
             // offsets and anchors nothing, as it does with no declaration:
             // the document needs nothing for either.
             "scroll-behavior" | "overflow-anchor"
-                if self.profile.has(profile::CAP_SNAP) && snap_row(p, v, row) => {}
-            "overflow-anchor" if !self.profile.has(profile::CAP_SNAP) && matches!(as_word(v), "auto" | "none") => {}
+                if self.has(caps::CAP_SNAP) && snap_row(p, v, row) => {}
+            "overflow-anchor" if !self.has(caps::CAP_SNAP) && matches!(as_word(v), "auto" | "none") => {}
             "overflow-anchor" => bad(self, msg!(b"`overflow-anchor` is `auto` or `none`: ")),
             // Prism's scrollbars are overlay scrollbars, which take no
             // space, so a gutter is never reserved (CSS Overflow 4 §6.1).
@@ -10376,7 +10397,7 @@ impl C {
                 if cb != 0
                     && !self.takes(
                         d.pos,
-                        profile::CAP_GROUPS,
+                        caps::CAP_GROUPS,
                         msg!(b"a `clip-path` reference box other than the border box"),
                     )
                 {
@@ -11582,7 +11603,7 @@ impl C {
             if p.raster
                 && self.takes(
                     el.pos,
-                    profile::CAP_RASTER,
+                    caps::CAP_RASTER,
                     msg!(b"a raster image; lay it out with `placeholders: images`"),
                 )
             {
@@ -11739,8 +11760,8 @@ impl C {
         let mut nshadows = 0;
         let mut cuts = [(CP_NONE, [Sz::AUTO; 5]); MAX_CLIP_SHAPES];
         let mut ncuts = 0;
-        // What the profile's tree holds of each (`Profile::effect_entries`).
-        let cap = (self.profile.effect_entries as usize)
+        // What the session's tree holds of each (`C_EFFECTS`).
+        let cap = (self.holds(C_EFFECTS))
             .min(MAX_GRADIENTS)
             .min(MAX_BOX_SHADOWS)
             .min(MAX_CLIP_SHAPES);
@@ -11777,15 +11798,13 @@ impl C {
                         let windowed = self.windowed(e);
                         match int(self.bytes(m.val)) {
                             Some(v)
-                                if v as usize > self.profile.max_items
-                                    && v <= 0xFFFF
-                                    && !windowed =>
+                                if v as usize > self.holds(C_ITEMS) && v <= 0xFFFF && !windowed =>
                             {
-                                self.over_profile(
+                                self.over(
                                     m.pos,
                                     msg!(b"`data-max` is more items than a model list holds"),
                                     v as u32,
-                                    self.profile.max_items,
+                                    self.holds(C_ITEMS),
                                 );
                             }
                             Some(v) if (1..=0xFFFF).contains(&v) => {
@@ -11896,7 +11915,7 @@ impl C {
                 let text = match rec[N_TEXT_KIND] {
                     T_STATIC => u16_at(&rec, N_TEXT_LEN) as u32,
                     T_MODEL => VALUE_TEXT,
-                    T_FIELD => self.profile.item_text as u32,
+                    T_FIELD => self.holds(C_ITEM_TEXT) as u32,
                     T_EXPR => 11,
                     _ => 0,
                 };
@@ -11937,7 +11956,7 @@ impl C {
                 {
                     let own = rec[N_FLAGS] & F_INDEXED_IMAGE != 0;
                     caps[C_IMAGES] = caps[C_IMAGES].saturating_add(if own { mult } else { 1 });
-                    if caps[C_IMAGES] > self.profile.max_images as u32 {
+                    if caps[C_IMAGES] > self.holds(C_IMAGES) as u32 {
                         open |= 1 << C_IMAGES;
                     }
                 }
@@ -11995,12 +12014,12 @@ impl C {
                         }
                         let need = gradient_need(&r);
                         most(&mut caps, C_STOPS, need);
-                        if need > self.profile.gradient_stops as u32 {
-                            self.over_profile(
+                        if need > self.holds(C_STOPS) as u32 {
+                            self.over(
                                 el.pos,
                                 msg!(b"a gradient paints with more stops (its colour hints nine each) than its draw consumer takes"),
                                 need,
-                                self.profile.gradient_stops as usize,
+                                self.holds(C_STOPS),
                             );
                         }
                     }
@@ -12012,7 +12031,7 @@ impl C {
                             && !(*fixed::at(&grads[..], ..ngrads)).contains(&g)
                         {
                             if ngrads == cap {
-                                self.over_profile(
+                                self.over(
                                     el.pos,
                                     msg!(b"a document draws more different gradients than its tree holds"),
                                     ngrads as u32 + 1,
@@ -12044,7 +12063,7 @@ impl C {
                         && !(*fixed::at(&cuts[..], ..ncuts)).contains(&cut)
                     {
                         if ncuts == cap {
-                            self.over_profile(
+                            self.over(
                                 el.pos,
                                 msg!(b"a document cuts more different `clip-path` shapes than its tree holds"),
                                 ncuts as u32 + 1,
@@ -12059,7 +12078,7 @@ impl C {
                         && !(*fixed::at(&shadows[..], ..nshadows)).contains(&f.shadows)
                     {
                         if nshadows == cap {
-                            self.over_profile(
+                            self.over(
                                 el.pos,
                                 msg!(b"a document casts more different `box-shadow`s than its tree holds"),
                                 nshadows as u32 + 1,
@@ -12115,9 +12134,9 @@ impl C {
                 ends[k] = end as u16;
                 kinds[k] = el.kind;
                 if text > 0 {
-                    self.needs |= profile::CAP_TEXT;
-                    if !self.profile.has(profile::CAP_TEXT) {
-                        self.lacks(el.pos, profile::CAP_TEXT, msg!(b"it draws no text"));
+                    self.needs |= caps::CAP_TEXT;
+                    if !self.has(caps::CAP_TEXT) {
+                        self.lacks(el.pos, caps::CAP_TEXT, msg!(b"it draws no text"));
                     }
                     // A glyph run is drawn under a clip to its line.
                     if !self.draws(vd::OP_GLYPHS) {
@@ -12245,7 +12264,7 @@ impl C {
                 }
                 if slots > MAX_RUNS as u64 {
                     let pos = self.els[order[k] as usize].pos;
-                    self.over_profile(pos, msg!(b"a block of text may place more inline boxes and atomic inlines than a tree holds"), slots.min(u32::MAX as u64) as u32, MAX_RUNS);
+                    self.over(pos, msg!(b"a block of text may place more inline boxes and atomic inlines than a tree holds"), slots.min(u32::MAX as u64) as u32, MAX_RUNS);
                 }
             } else if kinds[k] == K_RUN && box_ops[k] > 0 && k < root_end {
                 // A box is split per bidi run in a resolved paragraph:
@@ -12259,33 +12278,32 @@ impl C {
                 ops += m * box_ops[k] as u64 * fragments;
             }
         }
-        // Admission against the profile: at every template's `data-max`
+        // Admission: at every template's `data-max`
         // the instance must fit the session's tree.
         let at = self.els[self.body as usize].pos;
-        let p = self.profile;
-        if max_nodes as usize > p.max_nodes {
-            self.over_profile(at, msg!(b"at its templates' `data-max` bounds the document may need more nodes than a tree holds"), max_nodes, p.max_nodes);
+        if max_nodes as usize > self.holds(C_NODES) {
+            self.over(at, msg!(b"at its templates' `data-max` bounds the document may need more nodes than a tree holds"), max_nodes, self.holds(C_NODES));
         }
-        if max_text as usize > p.max_text {
-            self.over_profile(at, msg!(b"at its templates' `data-max` bounds the document may need more text bytes than a tree holds"), max_text, p.max_text);
+        if max_text as usize > self.holds(C_TEXT) {
+            self.over(at, msg!(b"at its templates' `data-max` bounds the document may need more text bytes than a tree holds"), max_text, self.holds(C_TEXT));
         }
-        if ops > p.max_ops as u64 {
-            self.over_profile(at, msg!(b"at its templates' `data-max` bounds the document may need more draw operations in a frame than a session holds"), fits(ops), p.max_ops);
+        if ops > self.holds(C_OPS) as u64 {
+            self.over(at, msg!(b"at its templates' `data-max` bounds the document may need more draw operations in a frame than a session holds"), fits(ops), self.holds(C_OPS));
         }
-        if glyphs > p.max_glyphs as u64 {
-            self.over_profile(at, msg!(b"at its templates' `data-max` bounds the document may need more glyphs in a frame than a session draws"), fits(glyphs), p.max_glyphs);
+        if glyphs > self.holds(C_GLYPHS) as u64 {
+            self.over(at, msg!(b"at its templates' `data-max` bounds the document may need more glyphs in a frame than a session draws"), fits(glyphs), self.holds(C_GLYPHS));
         }
-        if shaped > p.max_shaped as u64 {
-            self.over_profile(at, msg!(b"at its templates' `data-max` bounds the document may shape more characters than a tree holds"), fits(shaped), p.max_shaped);
+        if shaped > self.holds(C_SHAPED) as u64 {
+            self.over(at, msg!(b"at its templates' `data-max` bounds the document may shape more characters than a tree holds"), fits(shaped), self.holds(C_SHAPED));
         }
-        if max_splits as usize > p.max_splits {
-            self.over_profile(at, msg!(b"at its templates' `data-max` bounds the document may have more blocks of text with backgrounds or borders in block flows than a tree paints in CSS's order"), max_splits, p.max_splits);
+        if max_splits as usize > self.holds(C_SPLITS) {
+            self.over(at, msg!(b"at its templates' `data-max` bounds the document may have more blocks of text with backgrounds or borders in block flows than a tree paints in CSS's order"), max_splits, self.holds(C_SPLITS));
         }
-        if max_ext as usize > p.max_ext {
-            self.over_profile(at, msg!(b"at its templates' `data-max` bounds the document may need more boxes with edges or limits than a tree holds"), max_ext, p.max_ext);
+        if max_ext as usize > self.holds(C_EXT) {
+            self.over(at, msg!(b"at its templates' `data-max` bounds the document may need more boxes with edges or limits than a tree holds"), max_ext, self.holds(C_EXT));
         }
-        if self.f.npacks > 0 && !p.has(profile::CAP_TEXT) {
-            self.over_profile(
+        if self.f.npacks > 0 && !self.has(caps::CAP_TEXT) {
+            self.over(
                 u32::MAX,
                 msg!(b"`fonts` names glyph packs"),
                 self.f.npacks as u32,
@@ -12294,23 +12312,23 @@ impl C {
         } else if self.f.npacks > 1
             && !self.takes(
                 u32::MAX,
-                profile::CAP_FALLBACK,
+                caps::CAP_FALLBACK,
                 msg!(b"`fonts` names more than one glyph pack"),
             )
         {
-        } else if self.f.npacks > p.max_faces {
-            self.over_profile(
+        } else if self.f.npacks > self.holds(C_FACES) {
+            self.over(
                 u32::MAX,
                 msg!(b"`fonts` names more glyph packs than a session loads"),
                 self.f.npacks as u32,
-                p.max_faces,
+                self.holds(C_FACES),
             );
         }
         // A session loads every pack the image names, drawn from or not.
         if self.errors == 0 && self.f.pictured() {
             self.takes(
                 u32::MAX,
-                profile::CAP_RUN_PICTURES,
+                caps::CAP_RUN_PICTURES,
                 msg!(b"a glyph pack of pictures (`format: picture`, COLR)"),
             );
         }
@@ -12318,26 +12336,17 @@ impl C {
         // a type and something has an alignment.
         self.snap_type |= self.viewport & (VP_SNAP_X | VP_SNAP_Y) != 0;
         if let Some(at) = self.snap_align.filter(|_| self.snap_type) {
-            self.takes(at, profile::CAP_SNAP, msg!(b"it does not snap scrolls"));
-        }
-        // At one ratio, only 1x is built.
-        if p.max_scale == 1 && (self.f.nscales != 1 || self.f.scales[0] != 8) {
-            self.err(u32::MAX);
-            self.dw(b"the `");
-            self.dw(profile::name(&p));
-            self.dm(msg!(
-                b"` profile draws at one device pixel ratio, 1x: `scales` names others\n"
-            ));
+            self.takes(at, caps::CAP_SNAP, msg!(b"it does not snap scrolls"));
         }
         for k in 0..self.f.nscales {
             // Eighths against whole ratios.
             let v = (*fixed::at(&self.f.scales[..], k)) as i32;
-            if v > p.max_scale * 8 {
-                self.over_profile(
+            if v > MAX_RATIO * 8 {
+                self.over(
                     u32::MAX,
                     msg!(b"`scales` names a device pixel ratio above the largest a session draws (in eighths)"),
                     v as u32,
-                    p.max_scale as usize * 8,
+                    MAX_RATIO as usize * 8,
                 );
             }
         }
@@ -12385,12 +12394,12 @@ impl C {
             self.error(0, msg!(b"the image is too large"));
             return 0;
         }
-        if total > self.profile.doc_bytes {
-            self.over_profile(
+        if total > self.holds(C_DOC_BYTES) {
+            self.over(
                 u32::MAX,
                 msg!(b"the image is larger than a session holds, in bytes"),
                 total as u32,
-                self.profile.doc_bytes,
+                self.holds(C_DOC_BYTES),
             );
             return 0;
         }
@@ -12490,11 +12499,11 @@ impl C {
         caps[C_FONTS] = self.f.ntable as u32;
         caps[C_SHAPED] = fits(shaped);
         // The store keeps the last images sent, so a document may show
-        // more in turn; and it has no say in their size: what the profile
+        // more in turn; and it has no say in their size: what the session
         // holds of each.
         if caps[C_IMAGES] != 0 {
-            caps[C_IMAGES] = caps[C_IMAGES].min(p.max_images as u32);
-            caps[C_IMAGE_SIDE] = p.image_side as u32;
+            caps[C_IMAGES] = caps[C_IMAGES].min(self.holds(C_IMAGES) as u32);
+            caps[C_IMAGE_SIDE] = self.holds(C_IMAGE_SIDE) as u32;
         }
         caps[C_MEDIA] = self.nmedia as u32;
         caps[C_DOC_BYTES] = total as u32;
@@ -12504,7 +12513,7 @@ impl C {
             if v > most {
                 self.err(at);
                 self.dw(b"the document needs `");
-                self.dw(profile::capacity_name(k));
+                self.dw(caps::capacity_name(k));
                 self.dw(b"` ");
                 self.dnum(v);
                 self.dw(b"; the session holds ");
@@ -13257,12 +13266,12 @@ impl C {
             // ratio the surface has; the variants below stay for consumers
             // that cannot take every path.
             // A consumer without paths takes the variants alone: the picture
-            // baked at the profile's ratios.
+            // baked at the document's ratios.
             let mut as_paths = false;
             let (vw, vh) = (fw as f64, fh as f64);
             // SMIL runs where the session runs it and its timeline.
-            const SMIL: u32 = profile::CAP_ANIMATIONS | profile::CAP_SMIL;
-            self.svg.smil_ok = self.profile.has(SMIL);
+            const SMIL: u32 = caps::CAP_ANIMATIONS | caps::CAP_SMIL;
+            self.svg.smil_ok = self.has(SMIL);
             (self.svg.box_mask, self.svg.box_alpha) = (p.wrap, false);
             self.svg.css_layer = p.css && !p.wrap;
             self.svg.vec_final = false;
@@ -13326,14 +13335,14 @@ impl C {
             // a graph may not say (`ops`) that its consumer draws no paths.
             // No need is recorded: every session sends the paths, and
             // whether they are drawn is its consumer's.
-            let paths_only = as_paths && self.profile.has(profile::CAP_RUN_PICTURES);
+            let paths_only = as_paths && self.has(caps::CAP_RUN_PICTURES);
             if p.css && p.scaled != 0 && !paths_only {
                 match self.svg.vec_err.filter(|_| p.wrap) {
                     // Where its `<mask>` is not drawn.
                     Some(f) => self.svg_error(f.at, f),
                     None => self.error(
                         p.scaled - 1,
-                        msg!(b"an SVG `mask-image` or background image drawn at a size other than its own, or naming a `<mask>`, is drawn as paths, which this picture, profile or draw consumer does not do"),
+                        msg!(b"an SVG `mask-image` or background image drawn at a size other than its own, or naming a `<mask>`, is drawn as paths, which this picture, session or draw consumer does not do"),
                     ),
                 }
                 continue;
@@ -13352,7 +13361,7 @@ impl C {
             if el.pic_fluid && !paths_only && !p.raster {
                 self.error(
                     el.pos,
-                    msg!(b"an `<svg>` whose width is a percentage is drawn as paths at the size it is laid out at, which this profile or draw consumer does not do"),
+                    msg!(b"an `<svg>` whose width is a percentage is drawn as paths at the size it is laid out at, which this session or draw consumer does not do"),
                 );
                 continue;
             }

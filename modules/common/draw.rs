@@ -15,7 +15,7 @@
 pub mod fixed;
 pub use fixed::{Arr, Slice};
 
-use super::profile::{CAPACITIES, C_GLYPHS, C_OPS};
+use super::caps::{CAPACITIES, C_GLYPHS, C_OPS};
 use super::tables::{Block, Table};
 use core::mem::size_of;
 
@@ -48,8 +48,8 @@ pub fn floor_rem(a: i32, b: i32) -> i32 {
     }
 }
 
-/// Most stops one gradient paint holds (`Profile::gradient_stops`).
-pub const PAINT_STOPS: usize = super::tier::ACTIVE.gradient_stops as usize;
+/// Most stops one gradient paint holds (`caps::stops`).
+pub const PAINT_STOPS: usize = super::built::STOPS;
 /// Operations a frame holds for each gradient paint it does (boxes of one
 /// gradient and one size share theirs).
 const OPS_A_PAINT: usize = 32;
@@ -598,7 +598,7 @@ pub struct DrawList {
 }
 
 impl DrawList {
-    /// Bytes its tables take for one of each capacity (`profile::C_*`).
+    /// Bytes its tables take for one of each capacity (`caps::C_*`).
     pub const EACH: [u32; CAPACITIES] = {
         let mut e = [0; CAPACITIES];
         e[C_OPS] = (size_of::<Op>() + size_of::<PaintDef>().div_ceil(OPS_A_PAINT)) as u32;

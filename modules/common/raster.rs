@@ -559,7 +559,7 @@ impl<'a> Band<'a> {
         }
     }
 
-    /// Draw operation `i` of `list`, `op` (a profiler times them one by one).
+    /// Draw operation `i` of `list`, `op` (the raster probe times them one by one).
     pub fn draw_op(
         &mut self,
         i: usize,

@@ -63,8 +63,8 @@ pub mod layout;
 pub mod model;
 #[path = "png.rs"]
 mod png;
-// The tier profile, from the model contract that mounts it.
-use model::{profile, tables, tier};
+// What the build has, from the model contract that mounts it.
+use model::{built, caps, tables};
 #[path = "../../common/render.rs"]
 pub mod render;
 #[path = "../../common/shape.rs"]
@@ -78,7 +78,7 @@ use draw::DrawList;
 use layout::Tree;
 
 /// Largest document image held.
-const DOC_BYTES: usize = profile::INTERACTIVE.doc_bytes;
+const DOC_BYTES: usize = caps::HOST[caps::C_DOC_BYTES] as usize;
 /// Largest model or records file read.
 const DATA_BYTES: usize = 64 * 1024;
 /// Scales one run renders.

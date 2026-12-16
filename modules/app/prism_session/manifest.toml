@@ -1,15 +1,14 @@
 version = "0.1.0"
 hardware_targets = ["wasm", "bcm2712", "linux", "rp2350"]
 
-# Built for size: the interactive session (then with the compiler in it,
+# Built for size: the `whole` session (then with the compiler in it,
 # Fluxor's rasteriser, the draw encoder) passed Fluxor's 512 KiB module
 # image at the default `-O` (526 KB on AArch64, 2026-11-28); at `s` it was
 # 418 KB, and the panel's Thumb build 166 KB. The compiler has since moved
-# to its own module (`prism_compile` as a service, 2026-12-01). Measured on the Pico 2 W at `z` (2026-12-15):
-# the panel session's longest step encodes its first frame (the SHA-256 of
-# the held glyph pack), about 25 ms of its 40 ms deadline; building and
-# laying out a frame are a step each, about 16 and 10 ms for the panel
-# menu (T4.1.155).
+# to its own module (`prism_compile` as a service, 2026-12-01). Measured on the Pico 2 W at `z` (2026-12-18):
+# building and laying out a frame are a step each, about 12 and 11 ms for
+# the panel menu, its longest steps against a 40 ms deadline; the held
+# glyph pack is hashed before the first frame, about 3 ms a step.
 [build]
 opt_level = "z"
 
@@ -19,7 +18,7 @@ opt_level = "z"
 # session asserts at build that each `bytes_each` is what it carves
 # (`CHARGED`), and the build that each `default` and `base` is its own.
 [capacities.heap_per_param]
-base = { default = 43473760, aarch64 = 43474452 }
+base = { default = 43473984, aarch64 = 43474692 }
 params = [
     { tag = 21, default = { default = 4096, thumbv8m = 8 }, bytes_each = 218 },
     { tag = 22, default = { default = 32768, thumbv8m = 64 }, bytes_each = 1 },
@@ -46,7 +45,7 @@ params = [
 # What a build holds is its variant's: `whole` (the default), every
 # capability the module uses, or `text_media`, only those every build has,
 # which a graph selects with `variant: text_media`. The capabilities and
-# their capacities (`modules/common/profile.rs`) size and shape the
+# their capacities (`modules/common/caps.rs`) size and shape the
 # module, never the CPU it is built for.
 #
 # Both build with `session`: the layout session alone, without the
@@ -69,7 +68,7 @@ omit_ports = ["a11y", "actions"]
 # A panel keeps one document image, works layout out in its draw stream and
 # publishes no accessibility tree.
 [variant.capacities.heap_per_param]
-base = { default = 6528, aarch64 = 6604 }
+base = { default = 6644, aarch64 = 6724 }
 params = [
     { tag = 21, default = { default = 4096, thumbv8m = 8 }, bytes_each = 170 },
     { tag = 23, default = { default = 4096, thumbv8m = 0 }, bytes_each = 164 },
@@ -110,7 +109,7 @@ ops = ["fill_rect", "fill_rrect", "border", "pixmap", "glyphs", "clip_rect", "re
 # drawn as their pictures' layers) in the `whole` variant. The RP2350 has no asset area yet, so
 # it draws no text.
 #
-# Documents compiled while running (a tier with the `compiles` capability):
+# Documents compiled while running (a build with the `compiles` capability):
 # with no `document` and `compile` and `compiled` wired, the session asks a
 # front end running beside it, `prism_compile` serving the graph, for its document over
 # `exchange`; the compiler compiles any document type it has (HTML, SVG
@@ -182,7 +181,7 @@ direction = "input"
 content_type = "VideoRaster"
 required = false
 
-# in[5]: edits to a document compiled while the session runs (a tier with
+# in[5]: edits to a document compiled while the session runs (a build with
 # `compiles`): FMP `document.style` (CSS), `document.html` (HTML) and
 # `document.open` (a path), from an editor or the application. Each
 # becomes a call to the compiler (`compile`), its payload streamed as the
@@ -246,8 +245,8 @@ required = false
 # a live display, a sink's stream time, or fixed values in a test. CSS
 # animations and transitions (`modules/common/anim.rs`) run at the time it
 # gives; while one changes what is shown, each new time draws a frame.
-# Unwired, the timeline stays at 0. A profile without the `animations`
-# capability (the panel) reads nothing here. With the param `damage` set (a
+# Unwired, the timeline stays at 0. A build without the `animations`
+# capability (`text_media`) reads nothing here. With the param `damage` set (a
 # display that keeps its frame, whose `regions` take `damage`), a frame the
 # timeline alone changed sends only the rows its animated boxes cover, now
 # and in the frame before, as `FLAG_DAMAGE` regions.
@@ -355,7 +354,7 @@ content_type = "FmpMessage"
 required = false
 
 # out[6] and in[11]: calls to the compiler serving the graph
-# (`prism_compile`'s `request_in` and `response_out`) on a tier with
+# (`prism_compile`'s `request_in` and `response_out`) on a build with
 # `compiles`, over `exchange` with no binding
 # (modules/common/call.rs): `document.open` with no body once the glyph
 # packs are in, then one call for each edit on `style`. The image is the
@@ -383,8 +382,8 @@ max_record = 8192
 buffer_size = 65536
 
 # out[7] and in[12]: calls to an image decoder (`exchange`, no
-# binding) for the document's raster images, on a tier that draws pixels
-# (the panel's driver draws its own). A document compiled with `images:
+# binding) for the document's raster images, on a build that draws pixels
+# (a panel's driver draws its own). A document compiled with `images:
 # decode` names each PNG, JPEG, GIF or WebP `<img src>` as a resource;
 # once it is taken, each is read from the file its grant names (`roots`: a
 # directory's file, or one asset, `${asset:<name>}`, which in a browser

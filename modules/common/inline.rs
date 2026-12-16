@@ -24,6 +24,7 @@
 )]
 
 use super::super::abi::contracts::glyph_pack::METRIC_USE_TYPO;
+use super::super::caps::{CAPACITIES, C_FONTS, C_SHAPED};
 use super::super::document::{
     Font, BOLD_PACKS, CUT_END, CUT_START, DASH_DOTTED, DL_LINE, DL_OVER, DL_THROUGH, DL_UNDER,
     FF_DISCRETIONARY, FF_HISTORICAL, FF_NO_COMMON_LIGATURES, FF_NO_CONTEXTUAL, FF_NO_KERNING,
@@ -36,7 +37,6 @@ use super::super::draw::{
     dev, floor_div, snap, Arr, DrawList, Glyph as DrawGlyph, Op, Rect, Rgba, Slice, FX,
 };
 use super::super::fonts::MAX_FACES;
-use super::super::profile::{CAPACITIES, C_FONTS, C_SHAPED};
 use super::super::shape::segment::{self, Presentation};
 use super::super::shape::{self, Face, Features, Script};
 use super::super::tables::{Block, Table};
@@ -57,7 +57,7 @@ pub mod linebreak;
 
 /// The most characters shaped at once: a longer stretch is shaped in
 /// pieces, cut after a space where there is one.
-const SEGMENT: usize = super::super::tier::ACTIVE.segment;
+const SEGMENT: usize = super::super::built::SEGMENT;
 
 /// What the stream yields.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -163,7 +163,7 @@ impl Text {
         self.nitems.max(self.nglyphs)
     }
 
-    /// Bytes its tables take for one of each capacity (`profile::C_*`).
+    /// Bytes its tables take for one of each capacity (`caps::C_*`).
     pub const EACH: [u32; CAPACITIES] = {
         let mut e = [0; CAPACITIES];
         e[C_SHAPED] = (size_of::<Ch>() + size_of::<i32>() + size_of::<Shaped>()) as u32;
@@ -2895,7 +2895,7 @@ impl Tree {
             let h = if own < 0 { self.hfw(wk, a, bw) } else { own };
             let h = h.min(lim(x.max_main, i32::MAX)).max(lim(x.min_main, 0));
             // No table is shorter than its rows.
-            let tables = super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES);
+            let tables = super::super::built::has(super::super::caps::CAP_TABLES);
             if tables && n.kind == Kind::Table {
                 h.max(self.hfw(wk, a, bw))
             } else {

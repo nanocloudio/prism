@@ -5,14 +5,16 @@ position-independent `.fmod`. The ports below are the module's wiring surface;
 a port is an input (`in`) or an output (`out`). The manifest beside each module
 under `modules/app/` is the authority on parameters and resources.
 
-The tier profile is a build variant. `prism_session` and `prism_cli` build as
-`interactive` (the default) or `panel`; every other module serves both.
+`prism_session` ships in two builds, `whole` (the default) and `text_media`, which
+a graph picks with `variant`.
+[capabilities.md](../architecture/capabilities.md) lists what each has. Every other
+module works with both.
 
 | Module | Role | Targets |
 |---|---|---|
 | `prism_svgdoc` | Document front end. Reads HTML and SVG, decodes HTML as the input stream does, and hands the compiler a verdict. | bcm2712, wasm, linux |
 | `prism_markdown` | Markdown front end, bound by MIME type. Produces the HTML CommonMark 0.31.2 defines, with GFM tables, task lists, strikethrough and autolinks. | bcm2712, wasm, linux |
-| `prism_compile` | The compiler. HTML and CSS in; a document image or located diagnostics out. Serves every profile. | bcm2712, wasm, linux |
+| `prism_compile` | The compiler. HTML and CSS in; a document image or located diagnostics out. Serves every session. | bcm2712, wasm, linux |
 | `prism_session` | Holds the model and one image. Instantiates, lays out, paints and streams frames; hit-tests input and sends commands. | wasm, bcm2712, linux, rp2350 |
 | `prism_loader` | The policy gate between what a document names and what the graph grants. Reads `file:`, `data:` and http(s) within a grant. | wasm, bcm2712, linux, rp2350 |
 | `prism_relay` | Fetches other origins for a browser graph, through the page's own origin and inside the same grant. GET only. | bcm2712, linux |
@@ -36,7 +38,7 @@ Markdown front end, bound by MIME type. Produces the HTML CommonMark 0.31.2 defi
 
 ## prism_compile
 
-The compiler. HTML and CSS in; a document image or located diagnostics out. Serves every profile.
+The compiler. HTML and CSS in; a document image or located diagnostics out. Serves every session.
 
 - in: `request_in`, `front`, `fetch_in`
 - out: `output`, `diagnostics`, `exit`, `response_out`, `fetch_out`

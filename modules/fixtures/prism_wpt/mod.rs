@@ -12,7 +12,7 @@
 //! `document.open` with the file's path on `compile`, and takes the
 //! answer on `compiled`: the image as its body, or a failure's outcome
 //! with the diagnostics. The graph sets the compiler up for the
-//! build's profile, at device pixel ratio 1 and WPT's viewport, with the
+//! build's capabilities, at device pixel ratio 1 and WPT's viewport, with the
 //! WPT checkout as its `root` (`/fonts/ahem.css` resolves under it). Each
 //! image is laid out on an 800 x 600 surface, WPT's reftest viewport;
 //! painted; and drawn by Fluxor's rasteriser (`render.rs`) as 8-bit red,
@@ -74,8 +74,8 @@ pub mod layout;
 pub mod media;
 #[path = "../../common/model.rs"]
 pub mod model;
-// The tier profile, from the model contract that mounts it.
-use model::{profile, tables, tier};
+// What the build has, from the model contract that mounts it.
+use model::{built, caps, tables};
 #[path = "../../common/call.rs"]
 pub mod call;
 #[path = "../../common/front_end.rs"]
@@ -95,7 +95,6 @@ use abi::contracts::video_raster as vr;
 use call::Event;
 use draw::DrawList;
 use layout::Tree;
-use tier::ACTIVE;
 
 /// WPT's reftest viewport, in CSS pixels, drawn at ratio 1.
 const VIEW_W: i32 = 800;
@@ -106,7 +105,7 @@ const BAND_ROWS: i32 = 32;
 const PAGES_H: i32 = 2400;
 const FRAME_BYTES: usize = (VIEW_W * PAGES_H) as usize * 3;
 /// Largest document image held (and the diagnostics of a refusal).
-const DOC_BYTES: usize = profile::INTERACTIVE.doc_bytes;
+const DOC_BYTES: usize = caps::HOST[caps::C_DOC_BYTES] as usize;
 /// The longest path a case names.
 const MAX_PATH: usize = 240;
 /// Bytes of the case stream staged, and the longest case line.
@@ -764,8 +763,8 @@ fn draw_file(s: &mut State, path: &[u8], k: usize, ev: Event) -> Outcome {
         put_detail(s, &[name, b": the compiler's image does not parse"]);
         return Outcome::Failed;
     };
-    let admitted = profile::admit(ACTIVE.caps, &tables::HOLDS, doc.needs(), doc.capacities());
-    if let Err(profile::Refusal::Capacity(k, needs)) = admitted {
+    let admitted = caps::admit(built::CAPS, &tables::HOLDS, doc.needs(), doc.capacities());
+    if let Err(caps::Refusal::Capacity(k, needs)) = admitted {
         capacity_detail(s, name, k, (needs, tables::HOLDS[k]));
         return Outcome::Bound;
     }
@@ -947,14 +946,14 @@ fn fill_model(model: &mut model::Model, doc: &document::Doc) {
     model.commit();
 }
 
-/// Why a case stops on capacity `k` (`profile::C_*`): it takes `of.0` where
+/// Why a case stops on capacity `k` (`caps::C_*`): it takes `of.0` where
 /// the session holds (`T`) or its image records (`F`) `of.1`.
 fn capacity_detail(s: &mut State, name: &[u8], k: usize, of: (u32, u32)) {
     let mut b = [0u8; DETAIL];
     let mut o = resource::Out::new(&mut b);
     o.put(name);
     o.put(b": it takes `");
-    o.put(profile::capacity_name(k));
+    o.put(caps::capacity_name(k));
     o.put(b"` ");
     resource::put_dec(&mut o, of.0 as u64);
     o.put(b" of ");
@@ -1274,8 +1273,6 @@ fn summary(s: &mut State) {
             _ => put_out(s, b" stopped"),
         }
     }
-    put_out(s, b" profile ");
-    put_out(s, profile::name(&ACTIVE));
     put_out(s, b"\n");
 }
 

@@ -11,6 +11,7 @@
 //! nodes of the items on screen.
 
 use super::anim::{self, Timeline};
+use super::caps::C_ITEM_TEXT;
 use super::document::*;
 use super::document::{u16_at, u32_at, Doc, NO};
 use super::draw::fixed::{at, at_mut, quot};
@@ -25,7 +26,6 @@ use super::layout::{
 };
 use super::model::utf8_prefix;
 use super::model::Model;
-use super::profile::C_ITEM_TEXT;
 use super::shape::Face;
 
 /// Timed rows (`document::M_TIME`) one node applies.

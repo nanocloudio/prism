@@ -14,7 +14,7 @@
 //! alpha, an `ALPHA`, a `TRANSFORM`), and the slot naming it
 //! (`anim::smil`) is patched by the session at the document timeline's
 //! time. A picture that animates is drawn as paths (never baked) and only
-//! where the profile animates (`CAP_ANIMATIONS`).
+//! where the session animates (`CAP_ANIMATIONS`).
 //!
 //! What is animated: `fill`, `stroke` (colours, `none`), `fill-opacity`,
 //! `stroke-opacity` (on shapes), `opacity`, `display`, `visibility` (on

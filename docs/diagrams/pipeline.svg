@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="920" height="372" viewBox="0 0 920 372" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
   <title id="t">From a document to pixels</title>
-  <desc id="d">Six stages left to right. Documents (HTML and CSS, SVG, Markdown) go through front ends (prism_svgdoc, prism_markdown) to the compiler (prism_compile), which writes a document image. The image is the seam: everything to its left runs on a build host or beside the session, everything to its right runs on the device. The session (prism_session) instantiates the image with the application's model, lays it out and paints it, and sends the result to a sink: a panel driver as a draw list, a canvas as rasterised bands, or a PNG file. A loader supplies stylesheets, images and fonts within the graph's grant. Glyph packs baked from font files are named by the image. On the interactive tier the session can ask the compiler for a new image while it runs, shown as a dashed line.</desc>
+  <desc id="d">Six stages left to right. Documents (HTML and CSS, SVG, Markdown) go through front ends (prism_svgdoc, prism_markdown) to the compiler (prism_compile), which writes a document image. The image is the seam: everything to its left runs on a build host or beside the session, everything to its right runs on the device. The session (prism_session) instantiates the image with the application's model, lays it out and paints it, and sends the result to a sink: a panel driver as a draw list, a canvas as rasterised bands, or a PNG file. A loader supplies stylesheets, images and fonts within the graph's grant. Glyph packs baked from font files are named by the image. A session built with compiles can ask the compiler for a new image while it runs, shown as a dashed line.</desc>
 
   <style>
     .band  { fill: #7d8590; font-size: 11px; letter-spacing: 2.2px; text-anchor: middle; }
@@ -45,7 +45,7 @@
   <rect class="box" x="474" y="92" width="124" height="78" rx="6"/>
   <text class="name" x="536.0" y="119.0">IMAGE</text>
   <text class="sub" x="536.0" y="137.0">flat, read in place</text>
-  <text class="sub" x="536.0" y="153.0">names its profile</text>
+  <text class="sub" x="536.0" y="153.0">names what it needs</text>
   <rect class="core" x="626" y="92" width="124" height="78" rx="6"/>
   <text class="corename" x="688.0" y="128.0">SESSION</text>
   <text class="sub" x="688.0" y="146.0">prism_session</text>
@@ -59,7 +59,7 @@
   <path class="wire" d="M598 131.0 L626 131.0" marker-end="url(#a)"/>
   <path class="wire" d="M750 131.0 L778 131.0" marker-end="url(#a)"/>
   <path class="live" d="M688.0 92 L688.0 76 L384.0 76 L384.0 92" marker-end="url(#al)"/>
-  <text class="note" x="536.0" y="66">interactive tier: a document compiled while running</text>
+  <text class="note" x="536.0" y="66">a document compiled while running</text>
   <rect class="box" x="18" y="214" width="428" height="58" rx="6"/>
   <text class="name" x="232.0" y="240.0">PRISM_LOADER</text>
   <text class="sub" x="232.0" y="258.0">stylesheets, images and fonts a document names, read within the graph's grant</text>
@@ -73,6 +73,6 @@
   <text class="name" x="688.0" y="240.0">APPLICATION</text>
   <text class="sub" x="688.0" y="258.0">model · commands</text>
   <path class="wire" d="M688.0 214 L688.0 170" marker-end="url(#a)" marker-start="url(#as)"/>
-  <text class="note" x="460" y="320">The image is the seam. It records the tier it was compiled for, and a session admits it only if that tier fits.</text>
+  <text class="note" x="460" y="320">The image is the seam. It records what the document needs, and a session takes it only if it has enough.</text>
   <text class="note" x="460" y="340">Everything left of it can run on a build host and ship as bytes; everything right of it fits the device.</text>
 </svg>

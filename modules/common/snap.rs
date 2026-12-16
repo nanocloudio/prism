@@ -23,7 +23,7 @@
 //! (`Anchors`) are here too.
 //!
 //! All under the capability `snap`: an image that snaps needs it
-//! (`profile::CAP_SNAP`); one that only names an anchor or a scroll
+//! (`caps::CAP_SNAP`); one that only names an anchor or a scroll
 //! behaviour does not.
 
 use super::super::document::{

@@ -50,6 +50,8 @@ macro_rules! msg {
     }};
 }
 
+#[path = "../../common/caps.rs"]
+pub mod caps;
 #[path = "driver.rs"]
 pub mod driver;
 #[path = "../../common/front_end.rs"]
@@ -58,8 +60,6 @@ pub mod front_end;
 pub mod media;
 #[path = "../../common/messages.rs"]
 pub mod messages;
-#[path = "../../common/profile.rs"]
-pub mod profile;
 #[path = "../../common/shape.rs"]
 pub mod shape;
 #[path = "../../common/step_read.rs"]
@@ -177,11 +177,13 @@ mod params_def {
                 core::ptr::copy_nonoverlapping(d, s.d.scales.as_mut_ptr(), n);
                 s.d.scales_len = n;
             };
-        4, profile, str, 0
+        // The capability set of the session the image is for: its variant's
+        // name.
+        4, session, str, 0
             => |s, d, len| {
-                let n = len.min(16);
-                core::ptr::copy_nonoverlapping(d, s.d.profile.as_mut_ptr(), n);
-                s.d.profile_len = n;
+                let n = len.min(32);
+                core::ptr::copy_nonoverlapping(d, s.d.session.as_mut_ptr(), n);
+                s.d.session_len = n;
             };
         5, emit, str, 0
             => |s, d, len| {

@@ -40,7 +40,7 @@
 //!   (`read_rasters`)
 //!
 //! # Documents compiled while running
-//! On a tier with the `compiles` capability the session can take its
+//! In a build with the `compiles` capability the session can take its
 //! document from a front end running beside it:
 //! with no `document` param and `compile` and `compiled` wired, it asks
 //! `prism_compile` serving the graph for its image over Fluxor's
@@ -90,8 +90,8 @@ pub mod images;
 pub mod interact;
 #[path = "../../common/layout.rs"]
 pub mod layout;
-// The tier profile, from the model contract that mounts it.
-use model::{profile, tables, tier};
+// What the build has, from the model contract that mounts it.
+use model::{built, caps, tables};
 #[path = "../../common/render.rs"]
 pub mod render;
 #[path = "../../common/shape.rs"]
@@ -103,7 +103,7 @@ pub mod video_draw;
 pub mod doc_load;
 #[path = "../../common/document.rs"]
 pub mod document;
-// Images a front end sends while the session runs (`style`), on a tier
+// Images a front end sends while the session runs (`style`), in a build
 // with the `compiles` capability. The compiler is a module of its own
 // (`prism_compile` as a service): an fmod boundary for size and placement,
 // so every front end it has is live and none
@@ -112,8 +112,8 @@ pub mod document;
 pub mod call;
 #[path = "../../common/front_end.rs"]
 pub mod front_end;
-/// Whether this tier takes images while it runs (`CAP_COMPILES`).
-const LIVE: bool = ACTIVE.has(profile::CAP_COMPILES);
+/// Whether this build takes images while it runs (`CAP_COMPILES`).
+const LIVE: bool = built::has(caps::CAP_COMPILES);
 /// The record buffer of the call to the compiler.
 const CALL_REC: usize = if LIVE {
     abi::contracts::exchange::RECORD_MAX
@@ -121,7 +121,7 @@ const CALL_REC: usize = if LIVE {
     0
 };
 // A call says this many figures of the session.
-const _: () = assert!(front_end::HOLDS_BYTES == 4 * (1 + cap::CAPACITIES));
+const _: () = assert!(front_end::HOLDS_BYTES == 4 * (1 + caps::CAPACITIES));
 /// The edits on `style`, FMP messages named as the calls they become.
 const EDIT_STYLE: u32 = fnv1a32(front_end::STYLE);
 const EDIT_HTML: u32 = fnv1a32(front_end::HTML);
@@ -144,7 +144,6 @@ use draw::{fixed, Arr, DrawList, FX};
 use interact::{Interaction, Target};
 use layout::Tree;
 use model::{Applied, Model};
-use profile as cap;
 use tables::{Block, Table};
 
 // --- Frame geometry ------------------------------------------------------
@@ -153,19 +152,16 @@ use tables::{Block, Table};
 // the next, so memory is a band, not a frame. Small targets take smaller
 // frames and bands.
 
-// Sizes come from the build's tier profile (`profile.rs`).
-use tier::ACTIVE;
-
 /// Size used until a traits record arrives, no wider than `frame_device_w`.
-const DEFAULT_W: i32 = ACTIVE.default_w;
-const DEFAULT_H: i32 = ACTIVE.default_h;
-const BAND_ROWS: i32 = ACTIVE.band_rows;
+const DEFAULT_W: i32 = built::FIRST_SIZE.0;
+const DEFAULT_H: i32 = built::FIRST_SIZE.1;
+const BAND_ROWS: i32 = built::BAND_ROWS;
 
 /// The widest frame a build draws, in device pixels: the most an
 /// instance's `frame_device_w` may be. Where the session draws pixels, its
 /// renderer's bands are this wide; where it sends a draw list, the bound is
 /// `MAX_DEV_H`'s.
-const MAX_DEV_W: u32 = if ACTIVE.rasterises {
+const MAX_DEV_W: u32 = if built::RASTERISES {
     render::MAX_WIDTH as u32
 } else {
     i16::MAX as u32
@@ -180,13 +176,13 @@ const MAX_DEV_H: i32 = i16::MAX as i32;
 // rasteriser (`render.rs`, on the heap) into this band: `BAND_ROWS` rows
 // of the widest frame in RGB565, half as many in RGBA8, so the format
 // costs no memory.
-const BAND_BYTES_A_PX: usize = if ACTIVE.rasterises {
+const BAND_BYTES_A_PX: usize = if built::RASTERISES {
     BAND_ROWS as usize * 2
 } else {
     0
 };
 /// The renderer's heap block, where the session draws pixels.
-const RENDER_BYTES: u32 = if ACTIVE.rasterises {
+const RENDER_BYTES: u32 = if built::RASTERISES {
     render::Renderer::SIZE as u32
 } else {
     0
@@ -386,7 +382,7 @@ struct Session {
     band: Table<u8>,
     /// Each node published to the accessibility tree: its id, or 0.
     ids: Table<u32>,
-    /// What the instance holds of each capacity (`profile::C_*`, then
+    /// What the instance holds of each capacity (`caps::C_*`, then
     /// `H_*`), from its params.
     holds: [u32; HELD],
 }
@@ -396,12 +392,12 @@ struct Session {
 /// images (and of a running source's frame), of every list's items and of
 /// the draw stream, the widest frame drawn, in device pixels, and bytes of
 /// glyph packs read from files.
-const H_IMAGE_BYTES: usize = cap::CAPACITIES;
-const H_ITEM_BYTES: usize = cap::CAPACITIES + 1;
-const H_DRAW_BYTES: usize = cap::CAPACITIES + 2;
-const H_FRAME_W: usize = cap::CAPACITIES + 3;
-const H_PACK_BYTES: usize = cap::CAPACITIES + 4;
-const HELD: usize = cap::CAPACITIES + 5;
+const H_IMAGE_BYTES: usize = caps::CAPACITIES;
+const H_ITEM_BYTES: usize = caps::CAPACITIES + 1;
+const H_DRAW_BYTES: usize = caps::CAPACITIES + 2;
+const H_FRAME_W: usize = caps::CAPACITIES + 3;
+const H_PACK_BYTES: usize = caps::CAPACITIES + 4;
+const HELD: usize = caps::CAPACITIES + 5;
 
 /// Bytes of the instance's heap for one of each it holds: what the
 /// manifest's `heap_per_param` charges for one (`CHARGED`). All but the
@@ -410,7 +406,7 @@ const EACH: [u32; HELD] = {
     let mut e = [0; HELD];
     let parts = [Tree::EACH, WORK_EACH, DrawList::EACH, images::Images::EACH];
     let mut k = 0;
-    while k < cap::CAPACITIES {
+    while k < caps::CAPACITIES {
         let mut p = 0;
         while p < parts.len() {
             e[k] += parts[p][k];
@@ -420,11 +416,11 @@ const EACH: [u32; HELD] = {
     }
     if ACCESS {
         // The accessibility tree's `ids`.
-        e[cap::C_NODES] += 4;
+        e[caps::C_NODES] += 4;
     }
-    e[cap::C_MEDIA] = core::mem::size_of::<MediaEl>() as u32;
+    e[caps::C_MEDIA] = core::mem::size_of::<MediaEl>() as u32;
     // The image on screen, and one being received.
-    e[cap::C_DOC_BYTES] = 1 + LIVE as u32;
+    e[caps::C_DOC_BYTES] = 1 + LIVE as u32;
     e[H_IMAGE_BYTES] = 1;
     e[H_ITEM_BYTES] = 1;
     e[H_DRAW_BYTES] = 1;
@@ -436,9 +432,9 @@ const EACH: [u32; HELD] = {
 /// What layout works in is, in a session that draws no pixels, its draw
 /// stream (`DrawOut::work`).
 #[cfg(not(feature = "raster"))]
-const WORK_EACH: [u32; cap::CAPACITIES] = [0; cap::CAPACITIES];
+const WORK_EACH: [u32; caps::CAPACITIES] = [0; caps::CAPACITIES];
 #[cfg(feature = "raster")]
-const WORK_EACH: [u32; cap::CAPACITIES] = layout::Work::EACH;
+const WORK_EACH: [u32; caps::CAPACITIES] = layout::Work::EACH;
 
 /// Bytes of the block no capacity scales: a band's header, and what
 /// aligning its tables takes.
@@ -449,13 +445,13 @@ const BLOCK_BASE: usize = REGION_HDR + tables::PADS;
 #[inline(never)]
 fn carve(s: &mut Session) -> bool {
     let h = s.holds;
-    let Some((record, _)) = h.split_first_chunk::<{ cap::CAPACITIES }>() else {
+    let Some((record, _)) = h.split_first_chunk::<{ caps::CAPACITIES }>() else {
         return false;
     };
     // What its images and items take is a product of two capacities each, and
     // what one that draws no pixels lays out in is its draw stream: a param of its own for
     // each, held to the capacities it is for.
-    let side = images::slot_bytes(h[cap::C_IMAGE_SIDE] as usize);
+    let side = images::slot_bytes(h[caps::C_IMAGE_SIDE] as usize);
     let images = images::Images::pixel_bytes(record).saturating_add(side);
     let items = Model::item_bytes(record);
     #[cfg(not(feature = "raster"))]
@@ -502,14 +498,14 @@ fn carve(s: &mut Session) -> bool {
     s.list.carve(b);
     s.model.carve(b);
     s.images.carve(b);
-    b.fill(&mut s.media, cap::C_MEDIA);
-    b.fill(&mut s.doc, cap::C_DOC_BYTES);
+    b.fill(&mut s.media, caps::C_MEDIA);
+    b.fill(&mut s.doc, caps::C_DOC_BYTES);
     #[cfg(feature = "raster")]
     s.work.carve(b);
     #[cfg(feature = "compiles")]
-    b.fill(&mut s.stage, cap::C_DOC_BYTES);
+    b.fill(&mut s.stage, caps::C_DOC_BYTES);
     #[cfg(feature = "access")]
-    b.fill(&mut s.ids, cap::C_NODES);
+    b.fill(&mut s.ids, caps::C_NODES);
     #[cfg(feature = "raster")]
     b.take(
         &mut s.band,
@@ -719,12 +715,12 @@ struct Access {
 
 const ACCESS_BYTES: u32 = core::mem::size_of::<Access>() as u32;
 
-// Each profile budgets the session's state, near what it takes, so that
+// Each build budgets the session's state, near what it takes, so that
 // growth is noticed; on the RP2350 every module shares a 240 KB state arena.
 // A build made only to be measured states no heap charge and has no budget.
 const _: () = assert!(
-    CHARGED[0] == u32::MAX || STATE_SIZE <= ACTIVE.session_state,
-    "prism_session state exceeds its tier profile's budget"
+    CHARGED[0] == u32::MAX || STATE_SIZE <= built::STATE_MAX,
+    "prism_session state exceeds its build's budget"
 );
 
 /// What an instance holds of what its graph leaves unset: on a
@@ -732,24 +728,23 @@ const _: () = assert!(
 /// states its documents' figures; on a host generous ones. The target
 /// decides, never the variant, but for the three a build fixes.
 const DEFAULTS: [u32; HELD] = {
-    let built = cap::capacities(&ACTIVE);
     let mut record = if cfg!(target_arch = "arm") {
-        let mut r = [0; cap::CAPACITIES];
-        r[cap::C_NODES] = 8;
-        r[cap::C_TEXT] = 64;
-        r[cap::C_DEPTH] = 4;
-        r[cap::C_OPS] = 32;
-        r[cap::C_GLYPHS] = 64;
-        r[cap::C_FONTS] = 1;
-        r[cap::C_SHAPED] = 64;
-        r[cap::C_DOC_BYTES] = 1024;
+        let mut r = [0; caps::CAPACITIES];
+        r[caps::C_NODES] = 8;
+        r[caps::C_TEXT] = 64;
+        r[caps::C_DEPTH] = 4;
+        r[caps::C_OPS] = 32;
+        r[caps::C_GLYPHS] = 64;
+        r[caps::C_FONTS] = 1;
+        r[caps::C_SHAPED] = 64;
+        r[caps::C_DOC_BYTES] = 1024;
         r
     } else {
-        cap::HOST
+        caps::HOST
     };
-    record[cap::C_STOPS] = built[cap::C_STOPS];
-    record[cap::C_FACES] = built[cap::C_FACES];
-    record[cap::C_SEGMENT] = built[cap::C_SEGMENT];
+    record[caps::C_STOPS] = built::STOPS as u32;
+    record[caps::C_FACES] = built::FACES as u32;
+    record[caps::C_SEGMENT] = u32::MAX;
     let mut d = [0; HELD];
     let mut k = 0;
     while k < record.len() {
@@ -757,7 +752,7 @@ const DEFAULTS: [u32; HELD] = {
         k += 1;
     }
     d[H_IMAGE_BYTES] = (images::Images::pixel_bytes(&record)
-        + images::slot_bytes(record[cap::C_IMAGE_SIDE] as usize)) as u32;
+        + images::slot_bytes(record[caps::C_IMAGE_SIDE] as usize)) as u32;
     d[H_ITEM_BYTES] = Model::item_bytes(&record) as u32;
     if cfg!(target_arch = "arm") {
         d[H_DRAW_BYTES] = 1024;
@@ -776,24 +771,24 @@ const DEFAULTS: [u32; HELD] = {
 /// follow it, in `HOLD_PARAMS`' order.
 const HOLD_TAG: u8 = 21;
 const HOLD_PARAMS: [u8; 23] = [
-    cap::C_NODES as u8,
-    cap::C_TEXT as u8,
-    cap::C_EXT as u8,
-    cap::C_SPLITS as u8,
-    cap::C_FLEX as u8,
-    cap::C_FLOATS as u8,
-    cap::C_DEPTH as u8,
-    cap::C_OPS as u8,
-    cap::C_GLYPHS as u8,
-    cap::C_EFFECTS as u8,
-    cap::C_ITEMS as u8,
-    cap::C_ITEM_TEXT as u8,
-    cap::C_FONTS as u8,
-    cap::C_SHAPED as u8,
-    cap::C_IMAGES as u8,
-    cap::C_IMAGE_SIDE as u8,
-    cap::C_MEDIA as u8,
-    cap::C_DOC_BYTES as u8,
+    caps::C_NODES as u8,
+    caps::C_TEXT as u8,
+    caps::C_EXT as u8,
+    caps::C_SPLITS as u8,
+    caps::C_FLEX as u8,
+    caps::C_FLOATS as u8,
+    caps::C_DEPTH as u8,
+    caps::C_OPS as u8,
+    caps::C_GLYPHS as u8,
+    caps::C_EFFECTS as u8,
+    caps::C_ITEMS as u8,
+    caps::C_ITEM_TEXT as u8,
+    caps::C_FONTS as u8,
+    caps::C_SHAPED as u8,
+    caps::C_IMAGES as u8,
+    caps::C_IMAGE_SIDE as u8,
+    caps::C_MEDIA as u8,
+    caps::C_DOC_BYTES as u8,
     H_IMAGE_BYTES as u8,
     H_ITEM_BYTES as u8,
     H_DRAW_BYTES as u8,
@@ -878,7 +873,7 @@ fn hold(holds: &mut [u32; HELD], params: &[u8]) {
 mod params_def {
     use super::document::HEADER;
     use super::Session;
-    use super::{cap, p_u32, p_u8};
+    use super::{caps, p_u32, p_u8};
 
     fluxor_rt::define_params! {
         Session;
@@ -935,41 +930,41 @@ mod params_def {
             };
 
         // What the instance holds (`Session::holds`): `hold` reads them.
-        21, max_nodes, u32, super::DEFAULTS[cap::C_NODES], range 1..=0x3FFF
+        21, max_nodes, u32, super::DEFAULTS[caps::C_NODES], range 1..=0x3FFF
             => |s, d, len| {};
-        22, max_text, u32, super::DEFAULTS[cap::C_TEXT], max 65535
+        22, max_text, u32, super::DEFAULTS[caps::C_TEXT], max 65535
             => |s, d, len| {};
-        23, max_ext, u32, super::DEFAULTS[cap::C_EXT], max 65534
+        23, max_ext, u32, super::DEFAULTS[caps::C_EXT], max 65534
             => |s, d, len| {};
-        24, max_splits, u32, super::DEFAULTS[cap::C_SPLITS]
+        24, max_splits, u32, super::DEFAULTS[caps::C_SPLITS]
             => |s, d, len| {};
-        25, max_flex, u32, super::DEFAULTS[cap::C_FLEX]
+        25, max_flex, u32, super::DEFAULTS[caps::C_FLEX]
             => |s, d, len| {};
-        26, max_floats, u32, super::DEFAULTS[cap::C_FLOATS]
+        26, max_floats, u32, super::DEFAULTS[caps::C_FLOATS]
             => |s, d, len| {};
-        27, max_depth, u32, super::DEFAULTS[cap::C_DEPTH]
+        27, max_depth, u32, super::DEFAULTS[caps::C_DEPTH]
             => |s, d, len| {};
-        28, max_ops, u32, super::DEFAULTS[cap::C_OPS]
+        28, max_ops, u32, super::DEFAULTS[caps::C_OPS]
             => |s, d, len| {};
-        29, max_glyphs, u32, super::DEFAULTS[cap::C_GLYPHS], max 65535
+        29, max_glyphs, u32, super::DEFAULTS[caps::C_GLYPHS], max 65535
             => |s, d, len| {};
-        30, effect_entries, u32, super::DEFAULTS[cap::C_EFFECTS], max 254
+        30, effect_entries, u32, super::DEFAULTS[caps::C_EFFECTS], max 254
             => |s, d, len| {};
-        31, max_items, u32, super::DEFAULTS[cap::C_ITEMS], max 65535
+        31, max_items, u32, super::DEFAULTS[caps::C_ITEMS], max 65535
             => |s, d, len| {};
-        32, item_text, u32, super::DEFAULTS[cap::C_ITEM_TEXT], max 64
+        32, item_text, u32, super::DEFAULTS[caps::C_ITEM_TEXT], max 64
             => |s, d, len| {};
-        33, text_fonts, u32, super::DEFAULTS[cap::C_FONTS], max 32
+        33, text_fonts, u32, super::DEFAULTS[caps::C_FONTS], max 32
             => |s, d, len| {};
-        34, max_shaped, u32, super::DEFAULTS[cap::C_SHAPED], max 65535
+        34, max_shaped, u32, super::DEFAULTS[caps::C_SHAPED], max 65535
             => |s, d, len| {};
-        35, max_images, u32, super::DEFAULTS[cap::C_IMAGES], max 4096
+        35, max_images, u32, super::DEFAULTS[caps::C_IMAGES], max 4096
             => |s, d, len| {};
-        36, image_side, u32, super::DEFAULTS[cap::C_IMAGE_SIDE], max 2048
+        36, image_side, u32, super::DEFAULTS[caps::C_IMAGE_SIDE], max 2048
             => |s, d, len| {};
-        37, max_media, u32, super::DEFAULTS[cap::C_MEDIA], max 4
+        37, max_media, u32, super::DEFAULTS[caps::C_MEDIA], max 4
             => |s, d, len| {};
-        38, doc_bytes, u32, super::DEFAULTS[cap::C_DOC_BYTES], range HEADER..=0xFF_FFFF
+        38, doc_bytes, u32, super::DEFAULTS[caps::C_DOC_BYTES], range HEADER..=0xFF_FFFF
             => |s, d, len| {};
         39, image_bytes, u32, super::DEFAULTS[super::H_IMAGE_BYTES]
             => |s, d, len| {};
@@ -1021,9 +1016,10 @@ fn zeroed(s: &Session, size: usize, what: &[u8]) -> *mut u8 {
 /// (`layout_frame`; a windowed list may want it built again, `build_frame`,
 /// and laid out again), then painting (`paint_frame`), then the draw
 /// list's encoding or rasterising (`finish_frame`). On the RP2350 the
-/// panel menu's first frame builds in about 16 ms (with the document's
-/// reading), lays out in 10, paints in 2 and encodes in 25 (the SHA-256 of
-/// the held glyph pack), each a step under its 40 ms deadline.
+/// panel menu's first frame builds in about 12 ms, lays out in 11, paints
+/// in 4 and encodes in 7, each a step under its 40 ms deadline; the held
+/// glyph pack is hashed before it, a few milliseconds a step
+/// (`digest_packs`).
 #[inline(never)]
 fn begin_frame(s: &mut Session) {
     let Some(k) = frame_scale(s) else {
@@ -1186,8 +1182,8 @@ fn paint_frame(s: &mut Session) {
 #[inline(never)]
 fn truncated(s: &Session) {
     for (name, k, n) in [
-        (&b"max_nodes"[..], cap::C_NODES, s.tree.len()),
-        (b"max_ops", cap::C_OPS, s.list.held()),
+        (&b"max_nodes"[..], caps::C_NODES, s.tree.len()),
+        (b"max_ops", caps::C_OPS, s.list.held()),
     ] {
         if n >= s.holds[k] as usize {
             short(
@@ -1227,9 +1223,18 @@ fn finish_frame(s: &mut Session) {
     s.band_sent = 0;
     if s.draw_out >= 0 {
         encode_draw(s);
-    } else if ACTIVE.rasterises && s.pixels_out >= 0 {
+    } else if built::RASTERISES && s.pixels_out >= 0 {
         draw_pixels(s);
     }
+}
+
+/// Hash a slice of the packs the draw consumer names by digest: whether
+/// any was left to hash.
+#[inline(never)]
+fn digest_packs(s: &mut Session) -> bool {
+    let d = unsafe { &mut *s.draw };
+    d.enc
+        .digest_packs(s.fonts.packs(), video_draw::HASH_BYTES_PER_STEP)
 }
 
 /// The document the session holds, parsed (one call for every reader).
@@ -1329,13 +1334,13 @@ fn encode_draw(s: &mut Session) {
         );
     } else {
         d.len = out.len;
-        if !ACTIVE.rasterises {
+        if !built::RASTERISES {
             say_digest(s);
         }
     }
 }
 
-/// A tier that sends records and draws no pixels of its own (a panel's)
+/// A build that sends records and draws no pixels of its own (a panel's)
 /// says what each frame sends: its draw stream's FNV-1a digest and
 /// length, for the on-chip lane to compare with the same graph on a host.
 #[inline(never)]
@@ -1394,9 +1399,9 @@ fn advance_frame(s: &mut Session) -> bool {
     if !s.draw.is_null() {
         return send_draw(s);
     }
-    // A profile that draws no pixels never has a frame here (`module_step`
+    // A build that draws no pixels never has a frame here (`module_step`
     // drops it): the band path and the rasteriser fold away.
-    if !ACTIVE.rasterises {
+    if !built::RASTERISES {
         s.in_frame = false;
         return false;
     }
@@ -1589,7 +1594,7 @@ fn load_document(s: &mut Session) {
         doc_load::Load::Failed => {
             s.doc_failed = true;
             // Its start is there when it is larger than the session holds.
-            if !refused_profile(s) {
+            if !refused_image(s) {
                 log(s, b"[prism] cannot read the document image");
             }
         }
@@ -1739,7 +1744,7 @@ fn read_images(s: &mut Session) {
             let mut meta = [0u8; front_end::HOLDS_BYTES + 16];
             let mut w = abi::contracts::exchange::MetaWriter::new(&mut meta);
             w.begin(front_end::HOLDS);
-            for v in core::iter::once(&ACTIVE.caps).chain(&s.holds[..cap::CAPACITIES]) {
+            for v in core::iter::once(&built::CAPS).chain(&s.holds[..caps::CAPACITIES]) {
                 w.push(&v.to_le_bytes());
             }
             w.end();
@@ -2039,7 +2044,7 @@ fn read_rasters(s: &mut Session) {
 /// only the start, logged: the capability it lacks, or the capacity it
 /// holds too little of with both figures, by name.
 #[inline(never)]
-fn refused_profile(s: &Session) -> bool {
+fn refused_image(s: &Session) -> bool {
     let b = &s.doc[..document::HEADER];
     if b[..4] != document::MAGIC {
         return false;
@@ -2049,16 +2054,16 @@ fn refused_profile(s: &Session) -> bool {
     let Some(holds) = s.holds.first_chunk() else {
         return false;
     };
-    let Err(why) = profile::admit(ACTIVE.caps, holds, needs, record) else {
+    let Err(why) = caps::admit(built::CAPS, holds, needs, record) else {
         return false;
     };
     let cap = match why {
-        profile::Refusal::Capability(cap) => cap,
-        profile::Refusal::Capacity(k, needs) => {
+        caps::Refusal::Capability(cap) => cap,
+        caps::Refusal::Capacity(k, needs) => {
             short(
                 s,
                 b"the document needs",
-                profile::capacity_name(k),
+                caps::capacity_name(k),
                 needs,
                 holds[k],
             );
@@ -2068,7 +2073,7 @@ fn refused_profile(s: &Session) -> bool {
     let mut m = Arr([0u8; 160]);
     let mut o = resource::Out::new(&mut m);
     o.put(b"[prism] the document needs `");
-    o.put(profile::cap_name(cap));
+    o.put(caps::cap_name(cap));
     o.put(b"`, which this session lacks");
     let n = o.len;
     log(s, &m[..n]);
@@ -2193,7 +2198,7 @@ fn accept(s: &mut Session, n: usize) {
     {
         {
             match document::Doc::parse(&s.doc[..n]) {
-                Ok(doc) if refused_profile(s) || refused_need(s, &doc) => {
+                Ok(doc) if refused_image(s) || refused_need(s, &doc) => {
                     s.doc_failed = true;
                 }
                 Ok(doc) => {
@@ -3032,7 +3037,7 @@ fn ask_for_records(s: &mut Session) {
             b"a list shows more records than",
             b"max_items",
             shown as u32,
-            s.holds[cap::C_ITEMS],
+            s.holds[caps::C_ITEMS],
         );
     }
     if s.commands_out < 0 {
@@ -3663,13 +3668,13 @@ pub unsafe extern "C" fn module_new(
         if !carve(s) {
             return -12;
         }
-        if s.draw_out < 0 && (s.pixels_out < 0 || !ACTIVE.rasterises) {
+        if s.draw_out < 0 && (s.pixels_out < 0 || !built::RASTERISES) {
             log(
                 s,
                 if s.pixels_out < 0 {
                     b"[prism] neither pixels nor draw is wired"
                 } else {
-                    &b"[prism] this profile draws no pixels: wire `draw` to the panel"[..]
+                    &b"[prism] this session draws no pixels: wire `draw` to the panel"[..]
                 },
             );
             // No display: a port unwired is negative, and their `&` is
@@ -3721,10 +3726,13 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     read_input(s);
     read_clock(s);
 
+    // The packs the draw consumer names by digest are hashed before the
+    // first frame, a slice a step; a step that hashes makes no frame.
+    let hashing = s.draw_out >= 0 && s.doc_len > 0 && digest_packs(s);
     match s.making {
         MAKE_PAINT => paint_frame(s),
         MAKE_FINISH => finish_frame(s),
-        _ if !s.in_frame && s.dirty && s.sink != SINK_NONE => begin_frame(s),
+        _ if !hashing && !s.in_frame && s.dirty && s.sink != SINK_NONE => begin_frame(s),
         _ => {}
     }
     s.tick = false;
@@ -3736,7 +3744,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     let moved = s.in_frame && advance_frame(s);
     // A frame being made is stepped again within the tick when its budget
     // allows, else at the next.
-    if s.making != MAKE_NONE || (moved && s.in_frame) {
+    if hashing || s.making != MAKE_NONE || (moved && s.in_frame) {
         StepReturn::Burst
     } else {
         StepReturn::Continue

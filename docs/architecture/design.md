@@ -66,7 +66,7 @@ commit or change of surface it runs a frame:
    a `VideoRaster` region, in RGB565 or RGBA8.
 
 A frame is made in steps and sent in bands, so the session never holds a whole
-frame buffer. On the panel tier the last two steps change. The session does not
+frame buffer. For a panel the last two steps change. The session does not
 rasterise: it sends the draw list to the panel driver, which draws it as it
 scans out.
 
@@ -88,24 +88,19 @@ afford. A pack is plain data that a panel driver can hold in flash.
 
 ## Resolution independence
 
-Layout is in CSS pixels on every tier. What differs between tiers is how those
-pixels are made at the surface's device pixel ratio, which a profile fixes as
-its **sharpness**:
+Layout is in CSS pixels, and the surface's device pixel ratio, up to 3×, decides
+how many pixels are drawn for each. A build lists the ratios a document serves.
 
-- **one**: a single ratio of 1×, baked at build time. Nothing scales. This is
-  the panel.
-- **baked**: the ratios a build lists are each baked, and a session draws at the
-  nearest one its document serves.
-- **runtime**: pictures are drawn at whatever ratio the surface has. An SVG
-  that paths can draw is kept as its paths and stays sharp at any ratio. Text
-  is still drawn from the strikes the build lists.
-
-The interactive tier is runtime-sharp, with ratios up to 3×.
+- **Text** is baked at each ratio listed, and drawn from the strike nearest the
+  surface's ratio.
+- **Pictures** that paths can draw are kept as paths, and are sharp at any
+  ratio. The others are baked at each ratio listed, as text is. A document for a
+  consumer that draws no paths has all its pictures baked.
 
 ## Documents that arrive while running
 
-On the interactive tier a session can take its document from a compiler
-running beside it. With no `document` set and its `compile` and `compiled`
+A session built with `compiles` can take its document from a compiler running
+beside it. With no `document` set and its `compile` and `compiled`
 ports wired, it asks `prism_compile` for an image over Fluxor's `exchange`:
 first to open the document, then once for each edit. The answer is taken whole
 into a second buffer and replaces the old image between frames. The model,
@@ -113,7 +108,7 @@ scroll offsets and focus are kept. If the compile fails, the failure is logged
 with its diagnostics and the document on screen stays.
 
 The compiler is never inside the session. The session carries only the side
-that asks, which is why the panel tier, with no compiler to call, stays small.
+that asks, and the `text_media` build leaves out even that.
 
 ## Reading what a document names
 

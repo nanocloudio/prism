@@ -1,7 +1,7 @@
 # `prism check --net`: check.linux.yaml's graph,
 # and the loader the compiler fetches a document's http(s) URLs through,
 # wired as render-net.linux.yaml wires it (`--allow` narrows the origins,
-# `--trust` names the https anchors). Interactive profile only.
+# `--trust` names the https anchors).
 # --font, given any number of times: each font baked into its own glyph
 # pack at launch (`@font_baker`, cached by content), the packs the
 # compiler binds `@font-face` rules to. With none, no pack: a document
@@ -51,6 +51,15 @@ params:
   font_sizes:
     type: string
     default: "16"
+  # The session it is checked for: its build's `variant:`, and what its
+  # graph states it holds.
+  session:
+    type: string
+    default: whole
+    values: [whole, text_media]
+  capacities:
+    type: string
+    default: ""
   allow:
     type: string
     default: ""
@@ -88,6 +97,8 @@ modules:
     viewport: "${param:width}x${param:height}"
   - name: compiler
     type: prism_compile
+    session: ${param:session}
+    capacities: ${param:capacities}
     input: ${param:input}
     scales: ${param:scale}
     font_packs: ${asset:font.gpk}

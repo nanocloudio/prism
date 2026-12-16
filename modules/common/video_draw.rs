@@ -21,8 +21,8 @@
 //!   as the step from the glyph before; a run is split where a record is
 //!   full or a step leaves `i16`. A colour face's strike is `rgba8`, sent as
 //!   any strike is. A colour face of pictures (`glyph_pack` format
-//!   `picture`, COLR) has no strikes: on a profile that draws pictures
-//!   at run time it is referenced whole (`RES_REF` of the pack, any ppem),
+//!   `picture`, COLR) has no strikes: in a build that draws them
+//!   (`run_pictures`) it is referenced whole (`RES_REF` of the pack, any ppem),
 //!   which the consumer holds, and each glyph, named by its position in the
 //!   pack's colour glyph table, draws its picture's layers, a layer in the
 //!   text's colour where the font says the foreground (CPAL 0xFFFF).
@@ -63,15 +63,20 @@ const SETS: usize = 1024;
 const MAX_PATH_PICS: usize = 32;
 
 /// Whether this build draws colour glyphs that are pictures (the
-/// profile that draws pictures at run time). Elsewhere a `picture`
+/// `run_pictures` capability). Elsewhere a `picture`
 /// face is refused by the compiler and the session, and this folds away.
-const COLOUR_PICTURES: bool = super::tier::ACTIVE.sharpness == super::profile::SHARP_RUNTIME;
+const COLOUR_PICTURES: bool = super::built::has(super::caps::CAP_RUN_PICTURES);
 
 /// Whether `pack`'s glyphs are pictures drawn from the pack itself, which
 /// the consumer holds: no strike of it is ever defined.
 fn pictured(pack: &gp::Pack) -> bool {
     COLOUR_PICTURES && pack.format == gp::FORMAT_PICTURE
 }
+
+/// Bytes of the held glyph packs hashed a step (`Encoder::digest_packs`):
+/// what `draw_raster` hashes of the packs it holds a step, a few
+/// milliseconds on an RP2350.
+pub const HASH_BYTES_PER_STEP: usize = 4096;
 
 /// Glyph packs by face, as the rasteriser reads them.
 pub type Packs = [Option<gp::Pack<'static>>; MAX_FACES];
@@ -225,9 +230,13 @@ pub struct Encoder {
     /// The pictures this frame draws as paths (the rest as pixmaps).
     path_pics: Arr<u16, MAX_PATH_PICS>,
     npath_pics: usize,
-    /// Each face's pack digest, for `RES_REF` (computed once).
+    /// Each face's pack digest, for `RES_REF`: known before a frame is
+    /// encoded (`digest_packs`).
     digests: [[u8; 32]; MAX_FACES],
     digested: Arr<bool, MAX_FACES>,
+    /// The face being hashed and the bytes of it hashed so far.
+    sha: Sha256,
+    hashed: usize,
     /// Streams started for want of room (not counting the first).
     pub restarts: u32,
     /// Groups with `opacity` not drawn because the consumer's
@@ -300,12 +309,47 @@ impl Encoder {
             npath_pics: 0,
             digests: [[0; 32]; MAX_FACES],
             digested: Arr([false; MAX_FACES]),
+            sha: Sha256::new(),
+            hashed: 0,
             restarts: 0,
             layers_refused: false,
             around: [0; 3],
             #[cfg(feature = "smil")]
             now: 0,
         }
+    }
+
+    /// Hash at most `budget` bytes of the packs whose strikes are named by
+    /// `RES_REF` (all of them for a consumer that holds the packs, else
+    /// those of pictures): whether it hashed any. Called until it answers
+    /// `false`, before the first frame is encoded; a pack is hashed once,
+    /// as the instance holds it for its life.
+    pub fn digest_packs(&mut self, packs: &Packs, mut budget: usize) -> bool {
+        let mut worked = false;
+        for f in 0..MAX_FACES {
+            let Some(pack) = packs[f] else {
+                continue;
+            };
+            if self.digested[f] || !(self.limits.packs_held || pictured(&pack)) {
+                continue;
+            }
+            if budget == 0 {
+                return true;
+            }
+            worked = true;
+            let bytes = pack.bytes();
+            let take = (bytes.len() - self.hashed).min(budget);
+            self.sha.update(at(bytes, self.hashed..self.hashed + take));
+            self.hashed += take;
+            budget -= take;
+            if self.hashed < bytes.len() {
+                return true;
+            }
+            self.digests[f] = core::mem::take(&mut self.sha).finalize();
+            self.digested[f] = true;
+            self.hashed = 0;
+        }
+        worked
     }
 
     /// Start the next frame on a new stream (after the consumer restarted,
@@ -940,10 +984,6 @@ impl Encoder {
                 let format = pack.format;
                 if self.limits.packs_held || pictured(&pack) {
                     let f = face as usize;
-                    if !self.digested[f] {
-                        self.digests[f] = fluxor_sdk::crypto::sha256::sha256(pack.bytes());
-                        self.digested[f] = true;
-                    }
                     out.put(&vd::Record::ResRef(vd::ResRef {
                         id,
                         kind: vd::RES_GLYPH_PACK,

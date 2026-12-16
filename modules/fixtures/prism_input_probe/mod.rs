@@ -43,8 +43,8 @@ pub mod interact;
 pub mod layout;
 #[path = "../../common/model.rs"]
 pub mod model;
-// The tier profile, from the model contract that mounts it.
-use model::{profile, tables, tier};
+// What the build has, from the model contract that mounts it.
+use model::{built, caps, tables};
 #[path = "../../common/shape.rs"]
 pub mod shape;
 #[path = "../../common/text_out.rs"]
@@ -58,7 +58,7 @@ const W: i32 = 1024;
 const H: i32 = 768;
 const OUT_BYTES: usize = 8 * 1024;
 /// Largest document image the probe reads.
-const DOC_BYTES: usize = profile::INTERACTIVE.doc_bytes;
+const DOC_BYTES: usize = caps::HOST[caps::C_DOC_BYTES] as usize;
 
 // Script records: [source, kind or buttons, x, y]. Source 0 is a pointer
 // (kind as input::pointer, primary button held on a down); 1 is a gamepad

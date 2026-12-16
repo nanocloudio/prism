@@ -18,7 +18,7 @@ use super::super::shape::{self, bidi, utf8};
 use super::*;
 
 /// The most items a paragraph resolved here holds (`inline::BIDI_MAX`, of
-/// the larger profile; `check_text` refuses more for either).
+/// the whole set; `check_text` refuses more for either).
 const MAX: usize = 512;
 
 const _: () = assert!(LEVEL_NONE == bidi::NO_LEVEL);
@@ -31,7 +31,7 @@ impl C {
     #[inline(never)]
     pub(super) fn bidi_levels(&mut self, e: u16, rec: &mut [u8; NODE]) {
         let el = self.els[e as usize];
-        if el.kind != K_TEXT || !self.profile.has(profile::CAP_TEXT) {
+        if el.kind != K_TEXT || !self.has(caps::CAP_TEXT) {
             return;
         }
         if !self.text_alone(e) {
@@ -515,7 +515,7 @@ impl C {
                     let st = &self.rows[r as usize].st;
                     st.mask & (M_DECOR | M_ALIGN) != 0 || st.mask & M_BG != 0 && st.bg[3] != 0
                 }))
-                && !self.takes(el.pos, profile::CAP_BIDI_LAYOUT, msg!(b"it does not split an inline element drawing a box (margin, border, padding, background, decoration or alignment), or place a line break, in a paragraph whose bidi levels Prism resolves"))
+                && !self.takes(el.pos, caps::CAP_BIDI_LAYOUT, msg!(b"it does not split an inline element drawing a box (margin, border, padding, background, decoration or alignment), or place a line break, in a paragraph whose bidi levels Prism resolves"))
             {
                 return false;
             }
@@ -575,7 +575,7 @@ impl C {
                     self.error(ce.pos, msg!(b"an out-of-flow box, or a box hidden under a condition, in a paragraph whose bidi levels Prism resolves"));
                     return false;
                 }
-                if !self.takes(ce.pos, profile::CAP_BIDI_LAYOUT, msg!(b"it places no atomic inline in a paragraph whose bidi levels Prism resolves")) {
+                if !self.takes(ce.pos, caps::CAP_BIDI_LAYOUT, msg!(b"it places no atomic inline in a paragraph whose bidi levels Prism resolves")) {
                     return false;
                 }
                 p.item(bidi::ON, 0xFFFC);

@@ -59,7 +59,7 @@
 //! | `n.clock` | text: the time as `m:ss` |
 //! | `n.length` | text: the duration as `m:ss`, empty while not known |
 //!
-//! Bounds: `Profile::max_media` elements (`document::MAX_MEDIA` at most);
+//! Bounds: `max_media` elements (`document::MAX_MEDIA` at most);
 //! eight model values each, from the model's `MAX_VALUES`.
 
 pub const fn fnv_from(mut h: u32, b: &[u8]) -> u32 {

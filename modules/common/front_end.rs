@@ -12,11 +12,11 @@
 //! | `document.html` | HTML | the document's text in place of its file |
 //!
 //! A request may say what the session that will draw the image is, in the
-//! field [`HOLDS`]: little-endian u32s, its capabilities (`profile::CAP_*`)
-//! and then what it holds of each capacity (`profile::C_*`, every one, in
+//! field [`HOLDS`]: little-endian u32s, its capabilities (`caps::CAP_*`)
+//! and then what it holds of each capacity (`caps::C_*`, every one, in
 //! that order). The compiler then refuses, at its place in the source, a
 //! document that needs more. The session checks the image all the same.
-//! Without the field the document is held to the compiler's `profile` and
+//! Without the field the document is held to the compiler's `session` and
 //! `capacities` params alone.
 //!
 //! The answer's `outcome` says how it went, its `error` field (the
@@ -42,7 +42,7 @@
 //! another is seen (`call.rs`: `Broken`). Channels do not alter bytes, and
 //! a relay that crosses hosts brings its transport's own check. What the
 //! session swaps in is checked as any image is (`document.rs`: magic,
-//! version, sizes, profile), the same check a file read from flash gets.
+//! version, sizes, what it needs), the same check a file read from flash gets.
 //!
 //! Self-contained: names no other module.
 

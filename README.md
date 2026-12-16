@@ -30,21 +30,21 @@ has, paints it, and sends pixels to a display, one band at a time.
 That split is what lets one engine cover very different machines:
 
 - On a panel, the compiler runs on your build host. The device holds the image
-  and a session built for the `panel` tier, and never sees HTML or CSS.
+  and the smaller of the two session builds, and never sees HTML or CSS.
 - On Linux or in a browser, the compiler runs beside the session. The same
   engine then opens live documents, files and URLs.
 
 <p align="center">
-  <img src="docs/diagrams/tiers.svg"
-       alt="Shared cores built in two tiers. The panel tier targets an RP2350: one device pixel ratio, a 120 KiB session, a draw list sent to the panel driver. The interactive tier targets Linux and the browser: up to 3x, frames up to 3840 device pixels wide, a 4 MiB session, frames rasterised in bands. A panel image is admitted by an interactive session, not the reverse."
+  <img src="docs/diagrams/capabilities.svg"
+       alt="What decides whether a session draws a document. Its build says what it can do: text_media has text, media and nested documents, and whole adds the rest. Its graph says how much it holds. The document image records what the document uses and how much of it. The session draws a document it has all of that for, and refuses any other, naming the first thing it lacks."
        width="920">
 </p>
 
-A tier is a **profile**: a set of capacities and capabilities that the build
-fixes. The compiler checks a document against the profile you name, so a page
-that cannot fit the panel fails on your build host, with its line and column,
-and not on the device. A session admits an image only when its own profile
-holds the image's, and refuses it by name otherwise.
+A session is built with the **capabilities** it needs and given **capacities** by
+its graph. The compiler checks a document against both, so a page that cannot fit
+the panel fails on your build host, with its line and column, and not on the
+device. The session checks again when it takes the image, and refuses one it has
+too little for, naming what it lacks.
 
 ## Modules, not a monolith
 
@@ -79,9 +79,9 @@ Block, inline, flex, grid, table, float and positioned layout; text shaping
 including bidirectional text and the complex scripts; backgrounds, borders,
 shadows, gradients and transforms; SVG pictures kept as paths, so they stay
 sharp at any device pixel ratio; CSS animations and transitions; images; media
-elements; nested documents; paged output. The panel tier admits a smaller set
-of these, by design. [docs/architecture/tiers.md](docs/architecture/tiers.md)
-lists what each tier holds.
+elements; nested documents; paged output. A panel's session has a smaller set
+of these, by design. [docs/architecture/capabilities.md](docs/architecture/capabilities.md)
+lists what each build has.
 
 Prism ships no fonts. A document names its fonts with `@font-face`, you supply
 the files, and the build bakes each into a glyph pack at the sizes and device
@@ -105,8 +105,9 @@ prism page.html --font fonts/body.ttf --font-sizes 16,32 -o page.png
 ```
 
 The [run guide](docs/guides/running.md) writes a small page from scratch and
-takes it through every verb: render, check, compile, inspect, the panel tier,
-and the compiler as a graph of its own.
+takes it through every verb: render, check, compile and inspect, then checks it
+for a device and runs the compiler as a graph of its own. The [device
+guide](docs/guides/devices.md) picks a build and finds the figures a graph states.
 
 ## Layout
 

@@ -3,7 +3,7 @@
 
 # Shadow-tracked: versioned in
 # .git-shadow/, never pushed to this repo's remote. `benches/` and `fuzz/`
-# are omitted until those tiers exist; add them here and in
+# are omitted until there are any; add them here and in
 # .git-shadow/info/exclude together if they are introduced.
 /tests/
 /examples/
@@ -13,7 +13,7 @@
 /reference/
 
 # Generated build and local state. Unanchored: any host crate under a
-# shadow-tracked tier builds its own target/.
+# shadow-tracked folder builds its own target/.
 target/
 /deps/
 /.fluxor.lock.lock

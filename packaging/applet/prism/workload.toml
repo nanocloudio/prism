@@ -53,7 +53,6 @@ option = [
   { long = "pages", type = "string", default = "", param = "pages", description = "Lay the document out in pages, as the reference browser prints it: `letter` (8.5 x 11 in, 0.5 in margins) or `WxH+M` CSS px, unless `@page` sets them; a frame each page, named by {page}" },
   { long = "font", type = "file", multiple = true, param = "fonts", description = "A font file the document's @font-face rules name, baked at launch" },
   { long = "font-sizes", type = "string", default = "16", param = "font_sizes", description = "The CSS px sizes the font is baked at, comma-separated" },
-  { long = "profile", type = "string", values = ["interactive", "panel"], default = "interactive", selects = true, description = "The tier profile: `panel` draws the frame a panel graph draws on the chip, its RGB565 pixels" },
   { long = "source", type = "string", values = ["file", "http", "https"], default = "file", default_from = { option = "input", by = "scheme" }, selects = true, description = "Where the document is read from, from <input>: a file, or an http(s) URL (which implies --net)" },
   { long = "net", type = "boolean", default = false, selects = true, description = "Fetch the document's http(s) URLs (stylesheets, pictures, fonts) through the loader; without it they are refused" },
   { long = "allow", type = "string", default = "", param = "allow", description = "With --net: the origins the run may fetch, comma-separated `scheme://host[:port]` (default: any)" },
@@ -65,6 +64,8 @@ name = "check"
 summary = "Compile a document and report its diagnostics (exit 1 when refused)"
 operand = [{ name = "input", type = "file", required = true, example = "sample/page.svg", urls = ["http", "https"], param = "input", description = "The document: a path, or an http(s) URL (fetched through the loader, as --net fetches what it names)" }]
 option = [
+  { long = "session", type = "string", values = ["whole", "text_media"], default = "whole", param = "session", description = "The session the document is checked for, by its build's `variant:`: what that build lacks is refused" },
+  { long = "capacities", type = "string", default = "", param = "capacities", description = "What that session holds, as its graph states it: `<param>=<figure>`, comma-separated (`max_nodes=76,max_ops=264`); of the rest, what a session on a host holds" },
   { long = "width", short = "w", type = "integer", default = 0, min = 0, max = 16384, param = "width", description = "Viewport width in CSS px (0: HTML 1280, an SVG document its own)" },
   { long = "height", short = "h", type = "string", default = "", param = "height", description = "Viewport height in CSS px, or `auto`: as tall as the content (the default)" },
   { long = "scale", type = "string", default = "1", param = "scale", description = "Device pixel ratios in eighths, comma-separated: one frame each (1, 1.25, 1.5, 2, ...)" },
@@ -156,33 +157,26 @@ graph = "diff.linux.yaml"
 [[implementation]]
 target = "linux"
 verb = "render"
-when = { source = "http", profile = "interactive" }
+when = { source = "http" }
 graph = "render-net.linux.yaml"
 
 [[implementation]]
 target = "linux"
 verb = "render"
-when = { source = "https", profile = "interactive" }
+when = { source = "https" }
 graph = "render-net.linux.yaml"
 
 [[implementation]]
 target = "linux"
 verb = "render"
-when = { source = "file", net = false, profile = "interactive" }
+when = { source = "file", net = false }
 graph = "render.linux.yaml"
 
+# --net: the loader wired.
 [[implementation]]
 target = "linux"
 verb = "render"
-when = { source = "file", net = false, profile = "panel" }
-graph = "render.panel.linux.yaml"
-
-# --net: the loader wired, interactive only (the panel graph's
-# chip has no network to mirror).
-[[implementation]]
-target = "linux"
-verb = "render"
-when = { source = "file", net = true, profile = "interactive" }
+when = { source = "file", net = true }
 graph = "render-net.linux.yaml"
 
 # An http(s) URL input: the net graph, whose front end reads the

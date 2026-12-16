@@ -40,9 +40,9 @@ pub const HEADER: usize = 12;
 
 // The capacities and the tables they size are `model.rs`'s: a producer
 // mounts the two files side by side.
-use super::model::profile::{CAPACITIES, C_IMAGES, C_IMAGE_SIDE};
+use super::model::built;
+use super::model::caps::{CAPACITIES, C_IMAGES, C_IMAGE_SIDE};
 use super::model::tables::{Block, Table};
-use super::model::tier;
 
 /// Bytes of an image `side` pixels a side.
 pub const fn slot_bytes(side: usize) -> usize {
@@ -53,11 +53,11 @@ pub const fn slot_bytes(side: usize) -> usize {
 /// provider the graph wires, as straight-alpha RGBA8, and held by the
 /// session in blocks of its own heap (`Images::hold`), apart from the
 /// application's slots. At most `MAX_HELD` at once, and `RASTER_BYTES` of
-/// pixels in all: the budget a tier that rasterises gives them (a panel,
+/// pixels in all: the budget a build that rasterises gives them (a panel,
 /// whose driver draws, decodes none). Their keys are `DOC_KEY` plus the
 /// document's resource index (`raster_key`).
 pub const MAX_HELD: usize = 8;
-pub const RASTER_BYTES: usize = if tier::ACTIVE.rasterises { 8 << 20 } else { 0 };
+pub const RASTER_BYTES: usize = if built::RASTERISES { 8 << 20 } else { 0 };
 pub const DOC_KEY: u32 = 0x5052_0000;
 
 /// The key of the document image that is resource `k`.

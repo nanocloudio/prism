@@ -59,9 +59,9 @@ use super::draw::fixed::at_mut;
 use super::draw::{floor_div, floor_rem, Arr, Rgba, Slice};
 use super::layout::Size;
 
-/// Whether this build runs animations (`profile::CAP_ANIMATIONS`): a
-/// profile without folds this file away.
-pub const ON: bool = super::tier::ACTIVE.has(super::profile::CAP_ANIMATIONS);
+/// Whether this build runs animations (`caps::CAP_ANIMATIONS`): a
+/// build without folds this file away.
+pub const ON: bool = super::built::has(super::caps::CAP_ANIMATIONS);
 /// Animations and transitioned properties held at once.
 pub const MAX_SLOTS: usize = if ON { 32 } else { 0 };
 /// Boxes one build animates, whose areas a frame's damage covers.

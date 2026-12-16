@@ -986,7 +986,7 @@ pub struct Canvas {
     pub nels: usize,
     /// SMIL (`smil.rs`): the program's animated slots (`smil`
     /// bytes, `smil_n` of them) and when the last stops changing (ms);
-    /// whether the profile runs animations (`smil_ok`, set by the
+    /// whether the session runs animations (`smil_ok`, set by the
     /// compiler); the animations of the element being drawn (`nsm`, for
     /// its fill and stroke).
     pub smil: crate::document::fixed::Arr<u8, { smil::MAX_TAB }>,
@@ -1078,7 +1078,7 @@ pub const RETRY_VIEW: u8 = 1;
 pub const RETRY_BOX: u8 = 2;
 
 /// Why a picture is refused where it is baked: what only a program draws.
-const PATHS_ONLY: &[u8] = msg!(b"this SVG has a gradient, pattern, clip path, mask, dash or nested opacity, which Prism draws only as paths, and this profile or draw consumer bakes it");
+const PATHS_ONLY: &[u8] = msg!(b"this SVG has a gradient, pattern, clip path, mask, dash or nested opacity, which Prism draws only as paths, and this session or draw consumer bakes it");
 
 /// A walk draws what it meets.
 const M_DRAW: u8 = 0;
@@ -2657,7 +2657,7 @@ impl Canvas {
             }
             return fail(
                 s.at,
-                msg!(b"SVG animation (SMIL) is run by Prism only on a picture drawn as paths in a profile that animates, which this profile or draw consumer is not"),
+                msg!(b"SVG animation (SMIL) is run by Prism only on a picture drawn as paths in a session that animates, which this session or draw consumer is not"),
             );
         }
         self.view = (vw, vh);
@@ -3537,7 +3537,7 @@ impl Canvas {
         if self.in_layer {
             return fail(
                 at,
-                msg!(b"`opacity` inside an SVG group that already has one is drawn only as paths, which this profile or draw consumer does not do"),
+                msg!(b"`opacity` inside an SVG group that already has one is drawn only as paths, which this session or draw consumer does not do"),
             );
         }
         let n = self.w * self.h * 4;

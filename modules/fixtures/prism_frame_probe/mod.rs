@@ -38,8 +38,8 @@ pub mod interact;
 pub mod layout;
 #[path = "../../common/model.rs"]
 pub mod model;
-// The tier profile, from the model contract that mounts it.
-use model::{profile, tables, tier};
+// What the build has, from the model contract that mounts it.
+use model::{built, caps, tables};
 #[path = "../../common/render.rs"]
 pub mod render;
 #[path = "../../common/shape.rs"]
@@ -53,7 +53,7 @@ use draw::DrawList;
 use layout::Tree;
 
 /// Largest document image the probe reads.
-const DOC_BYTES: usize = profile::INTERACTIVE.doc_bytes;
+const DOC_BYTES: usize = caps::HOST[caps::C_DOC_BYTES] as usize;
 /// The largest path pack held.
 const PATHS_BYTES: usize = 256 * 1024;
 const MAX_W: i32 = 1280;

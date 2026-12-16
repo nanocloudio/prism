@@ -47,8 +47,8 @@ pub mod interact;
 pub mod layout;
 #[path = "../../common/model.rs"]
 pub mod model;
-// The tier profile, from the model contract that mounts it.
-use model::{profile, tables, tier};
+// What the build has, from the model contract that mounts it.
+use model::{built, caps, tables};
 #[path = "../../common/shape.rs"]
 pub mod shape;
 #[path = "../../common/text_out.rs"]
@@ -59,7 +59,7 @@ use layout::{Kind, Tree, NONE};
 use text_out::Out;
 
 /// Largest document image the probe reads.
-const DOC_BYTES: usize = profile::INTERACTIVE.doc_bytes;
+const DOC_BYTES: usize = caps::HOST[caps::C_DOC_BYTES] as usize;
 const OUT_BYTES: usize = 256 * 1024;
 const MAX_DEPTH: usize = 32;
 
@@ -110,18 +110,9 @@ struct Probe {
     held: tables::Held<HELD>,
 }
 
-/// What it holds of each capacity: as a session on a host whose graph does
-/// not say, or the panel profile's.
-static HOLDS: [u32; profile::CAPACITIES] = if tier::ACTIVE.rasterises {
-    profile::HOST
-} else {
-    profile::capacities(&profile::PANEL)
-};
-
-const HELD: usize = tables::bytes_of(
-    &HOLDS,
+const HELD: usize = tables::bytes(
     &[Tree::EACH, layout::Work::EACH],
-    model::Model::item_bytes(&HOLDS),
+    model::Model::item_bytes(&tables::HOLDS),
 );
 
 const STATE_SIZE: usize = core::mem::size_of::<Probe>();
@@ -358,7 +349,7 @@ pub unsafe extern "C" fn module_new(
         }
         ptr::write_bytes(state, 0, STATE_SIZE);
         let s = &mut *(state as *mut Probe);
-        let mut b = s.held.block_of(&HOLDS);
+        let mut b = s.held.block();
         s.tree.carve(&mut b);
         s.work.carve(&mut b);
         s.model.carve(&mut b);

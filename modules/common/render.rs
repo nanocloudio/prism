@@ -231,6 +231,8 @@ impl Renderer {
         pics: Pictures,
         packs: &Packs,
     ) -> Result<(), Refused> {
+        // Everything this frame names by digest, hashed at once.
+        while self.enc.digest_packs(packs, usize::MAX) {}
         let mut out = Out::new(&mut self.stream);
         self.enc
             .frame(&mut out, w, h, clear, list, images, pics, packs);

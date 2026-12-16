@@ -29,7 +29,7 @@ pub mod fonts;
 pub mod images;
 #[path = "../../common/model.rs"]
 pub mod model;
-use model::{profile, tables, tier};
+use model::{built, caps, tables};
 #[path = "../../common/raster.rs"]
 pub mod raster;
 #[path = "../../common/raster_ref.rs"]
@@ -41,9 +41,9 @@ use draw::{DrawList, Op, Rect, Rgba, FX, SIDE_ALL};
 use raster::SCRATCH_BPP;
 use text_out::Out;
 
-/// The largest frame width the probe renders, and the profile's band.
-const MAX_W: usize = if tier::ACTIVE.rasterises { 1280 } else { 480 };
-const MAX_BAND: usize = tier::ACTIVE.band_rows as usize;
+/// The largest frame width the probe renders, and its build's band.
+const MAX_W: usize = if built::RASTERISES { 1280 } else { 480 };
+const MAX_BAND: usize = built::BAND_ROWS as usize;
 const SCRATCH: usize = MAX_W * MAX_BAND * SCRATCH_BPP;
 const BAND: usize = MAX_W * MAX_BAND * 2;
 
@@ -69,8 +69,8 @@ struct Probe {
     reference: u32,
     /// The workload: generated shapes (0), or a panel UI's frames (1).
     ui: u32,
-    /// Profile the span rasteriser by phase and kind of operation (1).
-    profile: u32,
+    /// Time the span rasteriser by phase and kind of operation (1).
+    timings: u32,
     pass: usize,
     prof: [u64; 4 + 4],
     frame: u32,
@@ -96,9 +96,26 @@ struct Probe {
     held: tables::Held<HELD>,
 }
 
-const HELD: usize = tables::bytes(
+/// What it holds of each capacity it draws from: so few, in the build for a
+/// chip, that it fits one.
+static HOLDS: [u32; caps::CAPACITIES] = {
+    let (ops, glyphs, images, side) = if built::RASTERISES {
+        (2048, 8192, 16, 256)
+    } else {
+        (320, 1024, 4, 32)
+    };
+    let mut h = [0; caps::CAPACITIES];
+    h[caps::C_OPS] = ops;
+    h[caps::C_GLYPHS] = glyphs;
+    h[caps::C_IMAGES] = images;
+    h[caps::C_IMAGE_SIDE] = side;
+    h
+};
+
+const HELD: usize = tables::bytes_of(
+    &HOLDS,
     &[DrawList::EACH, images::Images::EACH],
-    images::Images::pixel_bytes(&tables::HOLDS),
+    images::Images::pixel_bytes(&HOLDS),
 );
 
 fluxor_rt::module_facts! { state: Probe }
@@ -126,8 +143,8 @@ mod params_def {
             => |s, d, len| { s.reference = p_u32(d, len, 0, 1); };
         8, ui, u32, 0
             => |s, d, len| { s.ui = p_u32(d, len, 0, 0); };
-        9, profile, u32, 0
-            => |s, d, len| { s.profile = p_u32(d, len, 0, 0); };
+        9, timings, u32, 0
+            => |s, d, len| { s.timings = p_u32(d, len, 0, 0); };
     }
 }
 
@@ -352,9 +369,9 @@ fn step(s: &mut Probe) -> bool {
     let y0 = s.y0;
     let n = rows.min(h - y0);
     let bytes = w * n * 2;
-    if s.profile != 0 {
-        // One pass of this band a step (`profile_pass`).
-        profile_pass(s, w, y0, n);
+    if s.timings != 0 {
+        // One pass of this band a step (`timing_pass`).
+        timing_pass(s, w, y0, n);
         s.pass += 1;
         if s.pass < PASSES {
             return false;
@@ -421,7 +438,7 @@ fn step(s: &mut Probe) -> bool {
     s.frame >= s.frames
 }
 
-/// Profile passes: everything, then without each kind of operation (`KINDS`).
+/// Timing passes: everything, then without each kind of operation (`KINDS`).
 const PASSES: usize = 5;
 /// Operation kinds a pass leaves out, comma-separated (one string: a PIC
 /// module holds no tables of references): opaque fills, translucent fills,
@@ -441,7 +458,7 @@ fn kind_of(op: &Op) -> usize {
 /// Render band `y0` (`n` rows) once, timing occlusion, the clear, the
 /// operations (all of them on pass 0, all but one kind on pass `k + 1`) and
 /// the conversion into `s.prof`.
-fn profile_pass(s: &mut Probe, w: usize, y0: usize, n: usize) {
+fn timing_pass(s: &mut Probe, w: usize, y0: usize, n: usize) {
     let sys = unsafe { &*s.syscalls };
     let packs: raster::Packs = [None; fonts::MAX_FACES];
     let pics = document::Pictures::NONE;
@@ -479,9 +496,9 @@ fn profile_pass(s: &mut Probe, w: usize, y0: usize, n: usize) {
     }
 }
 
-/// The profile: microseconds a band for each phase and each kind of
+/// The timings: microseconds a band for each phase and each kind of
 /// operation (all of them less all but that kind).
-fn profile_report(s: &mut Probe) {
+fn timing_report(s: &mut Probe) {
     let sys = unsafe { &*s.syscalls };
     let bands = s.bands.max(1);
     let p = s.prof;
@@ -490,7 +507,7 @@ fn profile_report(s: &mut Probe) {
         len: 0,
     };
     let per = |t: u64| (t / bands) as u32;
-    out.bytes(b"[prism_raster] profile us/band: occlude ");
+    out.bytes(b"[prism_raster] timings us/band: occlude ");
     out.uint(per(p[0]));
     out.bytes(b", clear ");
     out.uint(per(p[1]));
@@ -592,7 +609,7 @@ pub unsafe extern "C" fn module_new(
         }
         ptr::write_bytes(state, 0, core::mem::size_of::<Probe>());
         let s = &mut *(state as *mut Probe);
-        let mut b = s.held.block();
+        let mut b = s.held.block_of(&HOLDS);
         s.list.carve(&mut b);
         s.images.carve(&mut b);
         if !b.whole() {
@@ -628,8 +645,8 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
         if !step(s) {
             return StepReturn::Continue;
         }
-        if s.profile != 0 {
-            profile_report(s);
+        if s.timings != 0 {
+            timing_report(s);
         } else {
             report(s);
         }

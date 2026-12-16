@@ -35,8 +35,8 @@
 use super::super::document::{AR_BORDER_BOX, AR_CONTENT, CL_LEFT, CL_RIGHT, FL_LEFT};
 use core::cell::Cell;
 
+use super::super::caps::{CAPACITIES, C_DEPTH, C_FLEX, C_FLOATS};
 use super::super::draw::Rect;
-use super::super::profile::{CAPACITIES, C_DEPTH, C_FLEX, C_FLOATS};
 use super::super::tables::{Block, Table};
 use super::{cross_place, Align, Kind, TextAlign, Tree, Work, ARMED, DIR_RTL, NONE};
 use core::mem::size_of;
@@ -105,7 +105,7 @@ pub(super) struct FlowState {
 }
 
 impl FlowState {
-    /// Bytes its tables take for one of each capacity (`profile::C_*`).
+    /// Bytes its tables take for one of each capacity (`caps::C_*`).
     pub const EACH: [u32; CAPACITIES] = {
         let mut e = [0; CAPACITIES];
         e[C_FLOATS] = 2 * size_of::<Cell<Float>>() as u32;
@@ -322,7 +322,7 @@ impl Tree {
         // No table is shorter than its rows (CSS 2.1 §17.5.3).
         if n.kind == Kind::Table
             && own.is_some()
-            && super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES)
+            && super::super::built::has(super::super::caps::CAP_TABLES)
         {
             h = h.max(self.hfw(wk, ci, cw));
         }
@@ -614,7 +614,7 @@ impl Tree {
                 let mut cw = cross_place(Align::Start, x, bw, fit, 0, w, 0, 0, true).1;
                 // No table is narrower than its columns' least widths.
                 if ch.kind == Kind::Table
-                    && super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES)
+                    && super::super::built::has(super::super::caps::CAP_TABLES)
                 {
                     cw = cw.max(self.min_w(wk, ci));
                 }
@@ -682,7 +682,7 @@ impl Tree {
                 // within its limits; none is narrower than its columns'
                 // least widths (the reference browser).
                 if ch.kind == Kind::Table
-                    && super::super::tier::ACTIVE.has(super::super::profile::CAP_TABLES)
+                    && super::super::built::has(super::super::caps::CAP_TABLES)
                 {
                     let e = x.inner();
                     if x.cross.fixed().is_none() && !x.cross.is_pct() {

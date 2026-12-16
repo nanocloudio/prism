@@ -4,7 +4,7 @@ hardware_targets = ["bcm2712", "linux", "rp2350"]
 # What a build holds is its variant's: `whole` (the default), every
 # capability the module uses, or `text_media`, only those every build has,
 # which a graph selects with `variant: text_media`. The capabilities and
-# their capacities (`modules/common/profile.rs`) size and shape the
+# their capacities (`modules/common/caps.rs`) size and shape the
 # module, never the CPU it is built for.
 [[variant]]
 name = "whole"
@@ -32,7 +32,7 @@ features = []
 # to run the span rasteriser alone (the digest then carries the identity);
 # ui, 1 for a panel UI's frames (background, header, a grid of tiles)
 # rather than generated shapes, 2 for its background alone (what a band
-# costs before anything is drawn on it); profile, 1 to time the span
+# costs before anything is drawn on it); timings, 1 to time the span
 # rasteriser by phase (occlusion, clear, operations, conversion) and by kind
 # of operation (each pass leaves one kind out), in place of the comparison.
 

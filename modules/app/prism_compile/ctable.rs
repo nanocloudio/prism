@@ -244,9 +244,9 @@ impl C {
             }
             return false;
         }
-        self.needs |= profile::CAP_TABLES;
-        if !self.profile.has(profile::CAP_TABLES) {
-            self.lacks(el.pos, profile::CAP_TABLES, msg!(b"it lays out no tables"));
+        self.needs |= caps::CAP_TABLES;
+        if !self.has(caps::CAP_TABLES) {
+            self.lacks(el.pos, caps::CAP_TABLES, msg!(b"it lays out no tables"));
         }
         let l = self.layout_of(e);
         let i = e as usize;
@@ -399,9 +399,9 @@ impl C {
             self.error(pos, msg!(b"a table caption is laid out only as the table's first part (last, `caption-side: bottom`), where the table draws and sizes nothing of its own but a length `width`, and the caption has a length `width` or is empty in a table with one"));
             return false;
         }
-        self.needs |= profile::CAP_TABLES;
-        if !self.profile.has(profile::CAP_TABLES) {
-            self.lacks(pos, profile::CAP_TABLES, msg!(b"it lays out no tables"));
+        self.needs |= caps::CAP_TABLES;
+        if !self.has(caps::CAP_TABLES) {
+            self.lacks(pos, caps::CAP_TABLES, msg!(b"it lays out no tables"));
         }
         let i = t as usize;
         self.els[i].kind = K_BLOCK;
@@ -684,11 +684,11 @@ impl C {
             if first != NO {
                 let w = self.twrap(b, first, last, K_TABLE);
                 if w != NO {
-                    self.needs |= profile::CAP_TABLES;
-                    if !self.profile.has(profile::CAP_TABLES) {
+                    self.needs |= caps::CAP_TABLES;
+                    if !self.has(caps::CAP_TABLES) {
                         self.lacks(
                             self.els[w as usize].pos,
-                            profile::CAP_TABLES,
+                            caps::CAP_TABLES,
                             msg!(b"it lays out no tables"),
                         );
                     }
