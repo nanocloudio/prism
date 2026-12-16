@@ -259,8 +259,8 @@ modules:
     type: wasm_browser_surface_traits
   - name: display
     type: wasm_browser_canvas
-    width: 2560
-    height: 2560
+    width: 3840
+    height: 3840
 
 wiring:
   - from: traits.events
@@ -277,7 +277,10 @@ fluxor run target/browser.yaml --param page=/tmp/prism-demo/hello.html \
 ```
 
 Open `http://localhost:9877/`. The page fills the window, and the layout
-follows the window's width as you resize it. Stop the run with Ctrl+C.
+follows the window's size as you resize it. The canvas is as wide as the widest
+frame the session draws, its `frame_device_w` param (3840 unless set): a window
+wider than that in device pixels is drawn at a lower ratio, with the same layout.
+Stop the run with Ctrl+C.
 
 The session in this graph is the one that ran on the command line, reading an
 image the build produced. Wiring `prism_session.compile` to a front end and a

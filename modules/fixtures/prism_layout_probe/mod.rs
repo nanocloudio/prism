@@ -60,8 +60,6 @@ use text_out::Out;
 
 /// Largest document image the probe reads.
 const DOC_BYTES: usize = profile::INTERACTIVE.doc_bytes;
-const MAX_W: i32 = 1280;
-const MAX_H: i32 = 1024;
 const OUT_BYTES: usize = 16 * 1024;
 const MAX_DEPTH: usize = 32;
 
@@ -253,8 +251,8 @@ fn dump(t: &Tree, work: &layout::Work, out: &mut Out) {
 }
 
 fn render(s: &mut Probe) {
-    s.width = s.width.clamp(1, MAX_W);
-    s.height = s.height.clamp(1, MAX_H);
+    s.width = s.width.max(1);
+    s.height = s.height.max(1);
     s.tree.clear();
     let mut app = demo::Demo {
         open: s.open as i32 - 1,
@@ -291,7 +289,7 @@ fn render(s: &mut Probe) {
                 &mut ui,
             );
             let mut moved = false;
-            instance::wants(&s.tree, &s.model, |list, first, _| {
+            instance::wants(&s.tree, &s.model, |list, first, _, _| {
                 moved |= app.want(list, first);
             });
             if !moved {

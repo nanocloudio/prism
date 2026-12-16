@@ -13,7 +13,7 @@ holds is its graph's to say, as params.
 | | `panel` | `interactive` |
 |---|---|---|
 | Runs on | a microcontroller driving a panel (the RP2350) | Linux and the browser |
-| Surface | up to 480 × 480 | up to 1280 × 1024 |
+| Widest frame, unless the graph says | 480 device pixels | 3840 device pixels |
 | Device pixel ratio | 1× | up to 3× |
 | Sharpness | one ratio, baked | runtime |
 | Tree | 128 nodes, 16 deep | 256 nodes, 64 deep |
@@ -54,7 +54,15 @@ session and to the compiler (`capacities`), which refuses a document that
 needs more where it needs it (`examples/panel/pico2w.yaml`).
 
 A capacity never changes a pixel: a document is drawn the same by every session
-that admits it.
+that admits it, at the same size and ratio. The layout is always the surface's
+own size. A surface wider than `frame_device_w` at its device pixel ratio is
+drawn at the largest ratio the document serves that fits, with every box where it
+was. One too wide at every ratio gets no frame, and the session says the width it
+needs and the width it draws:
+
+```text
+[prism] the surface needs `frame_device_w` 5120; this session holds 3840
+```
 
 Three figures stay the build's, since each sizes an array on the stack or a
 table compiled in: the longest run shaped at once, a gradient's stops, and the

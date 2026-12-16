@@ -251,13 +251,10 @@ pub struct Profile {
     // Session.
     /// Largest document image held, in bytes.
     pub doc_bytes: usize,
-    /// Size used until a traits record arrives, and the largest frame
-    /// composed (a larger viewport renders at this size and the sink
-    /// scales it); rows a band holds; the largest device pixel ratio drawn.
+    /// Size used until a traits record arrives; rows a band holds; the
+    /// largest device pixel ratio a document may be compiled for.
     pub default_w: i32,
     pub default_h: i32,
-    pub max_w: i32,
-    pub max_h: i32,
     pub band_rows: i32,
     pub max_scale: i32,
     /// The session's state budget, in bytes, its tables apart (they are
@@ -323,8 +320,6 @@ pub const PANEL: Profile = Profile {
     doc_bytes: 12 * 1024,
     default_w: 480,
     default_h: 480,
-    max_w: 480,
-    max_h: 480,
     band_rows: 8,
     max_scale: 1,
     // What no capacity sizes is 11.6 KB on Thumb, 12.2 on AArch64.
@@ -384,8 +379,6 @@ pub const INTERACTIVE: Profile = Profile {
     doc_bytes: 512 * 1024,
     default_w: 960,
     default_h: 540,
-    max_w: 1280,
-    max_h: 1024,
     band_rows: 32,
     max_scale: 3,
     // What no capacity sizes is 42.9 KB on Thumb, 44.5 on AArch64.
@@ -475,8 +468,6 @@ pub const fn holds(b: &Profile, a: &Profile) -> bool {
         && a.max_shaped <= b.max_shaped
         && a.text_fonts <= b.text_fonts
         && a.doc_bytes <= b.doc_bytes
-        && a.max_w <= b.max_w
-        && a.max_h <= b.max_h
         && a.max_scale <= b.max_scale
         && a.animates & !b.animates == 0
 }

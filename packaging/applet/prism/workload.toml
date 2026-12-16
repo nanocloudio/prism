@@ -124,7 +124,7 @@ name = "view"
 summary = "Show a document live in a desktop window, with pointer, keys and text input"
 operand = [{ name = "input", type = "file", required = true, example = "sample/page.svg", param = "input", description = "The document" }]
 option = [
-  { long = "width", short = "w", type = "integer", default = 1280, min = 1, max = 4096, param = "view_width", description = "The window's first width in CSS px" },
+  { long = "width", short = "w", type = "integer", default = 1280, min = 1, max = 3840, param = "view_width", description = "The window's first width in CSS px" },
   { long = "height", short = "h", type = "integer", default = 800, min = 1, max = 4096, param = "view_height", description = "The window's first height in CSS px" },
   { long = "scale", type = "string", default = "1", param = "scale", description = "The device pixel ratio the font is baked at, in eighths (with --font)" },
   { long = "display", type = "string", values = ["window", "file", "null"], default = "window", param = "display", description = "Where frames go: a window, PPM files (--frames-path; for a host with no window system), or nowhere" },

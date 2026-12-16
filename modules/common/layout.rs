@@ -3490,6 +3490,21 @@ impl Tree {
         n.clip_rect = clip;
     }
 
+    /// How tall the content of column `i` is in a grid's row as tall as its
+    /// content, when the column is a cell of one and its content `w` wide:
+    /// what its square (`aspect-ratio: 1`, `cell_extra`) grows in, however
+    /// far the row is stretched. Any other column's is not limited.
+    fn cell_main(&self, i: usize, w: i32) -> i32 {
+        match self.nodes.get(self.nodes[i].parent as usize) {
+            Some(g) if g.kind == Kind::Grid && g.cell_h == 0 => {
+                let x = self.ext_of(i);
+                let (m, e) = (x.margin, x.inner());
+                w + m[1] + m[3] + e[1] + e[3] + g.cell_extra - m[0] - m[2] - e[0] - e[2]
+            }
+            _ => i32::MAX,
+        }
+    }
+
     /// Resolve the flex lines of row or column `i` with content box
     /// `content` (CSS flexbox 9.2-9.7) into `Tree::items`: each in-flow
     /// item's node and main size, and where each line ends.
@@ -3502,7 +3517,11 @@ impl Tree {
         let items = &wk.items;
         let parent = &self.nodes[i];
         let vert = parent.kind == Kind::Column;
-        let main = if vert { content.h } else { content.w };
+        let main = if vert {
+            content.h.min(self.cell_main(i, content.w))
+        } else {
+            content.w
+        };
         // A column's main size is its height: a percentage of it means
         // something only when it is definite.
         let def = !vert || self.definite_h(i);
@@ -3589,6 +3608,7 @@ impl Tree {
                 }
             };
             // Items that cannot flex keep their hypothetical size.
+            let mut flexes = false;
             for t in line {
                 let ch = &self.nodes[t.id.get() as usize];
                 let factor = if growing { ch.grow } else { ch.shrink };
@@ -3600,11 +3620,13 @@ impl Tree {
                         base < target
                     };
                 t.frozen.set(held as u8);
+                flexes |= !held;
             }
             // Resolve the flexible lengths: share out the free space,
             // freeze the items it pushes past a limit, and again; each
-            // round freezes at least one, so there are at most `n` + 1.
-            for _ in a..=b {
+            // round freezes at least one, so there are at most `n` + 1; none
+            // where no item flexes.
+            for _ in a..if flexes { b + 1 } else { a } {
                 let mut used = gap * (b - a - 1) as i64;
                 let mut weight = 0i64;
                 let mut loose = false;
@@ -3623,6 +3645,10 @@ impl Tree {
                 }
                 let free = main - used;
                 // Cumulative shares, so rounding never leaves a seam.
+                // What is taken from items goes to the nearest fx: their
+                // weights are sizes, so a share may be any fraction, and an
+                // edge near half a pixel must fall where it does exactly.
+                let near = if free < 0 { weight >> 1 } else { 0 };
                 let (mut cum, mut before) = (0i64, 0i64);
                 let mut violation = 0i64;
                 for t in line {
@@ -3634,11 +3660,15 @@ impl Tree {
                     let upto = if cum == weight && weight != 0 {
                         free
                     } else {
-                        quot(free * cum, weight).unwrap_or(0)
+                        quot(free * cum - near, weight).unwrap_or(0)
                     };
-                    let raw = (t.base.get() as i64 + upto - before).max(t.pad.get() as i64);
+                    // Its share may take it below nothing: what its edges
+                    // and limits give back counts as a violation.
+                    let raw = t.base.get() as i64 + upto - before;
                     before = upto;
-                    let v = raw.min(t.hi.get() as i64).max(t.lo.get() as i64);
+                    let v = raw
+                        .min(t.hi.get() as i64)
+                        .max(t.lo.get().max(t.pad.get()) as i64);
                     violation += v - raw;
                     t.held.set((v > raw) as i8 - (v < raw) as i8);
                     t.target.set(v as i32);
@@ -3649,6 +3679,10 @@ impl Tree {
                         let over = if violation > 0 { held > 0 } else { held < 0 };
                         t.frozen.set((violation == 0 || over) as u8);
                     }
+                }
+                // Every item is frozen.
+                if violation == 0 {
+                    break;
                 }
             }
             a = b;
@@ -4010,7 +4044,10 @@ impl Tree {
     }
 
     /// Place a grid's cells; returns the height of the rows placed. An
-    /// item fills its cell, less its margins.
+    /// item fills its cell, less its margins. Rows as tall as their content
+    /// share what they leave of the grid's height alike (`align-content`'s
+    /// initial `normal`, CSS Grid 2 §11.8, the only value the compiler
+    /// admits on a grid); rows of a fixed height do not.
     fn place_grid(&mut self, i: usize) -> i32 {
         let parent = self.nodes[i];
         let content = self.content_box(i);
@@ -4045,6 +4082,23 @@ impl Tree {
             self.wins[w].cols = cols;
         }
 
+        let rows = (count + cols - 1) / cols.max(1);
+        let mut used = rows * (cell_h + gap) - gap;
+        let free = if parent.cell_h == 0 {
+            (content.h - used).max(0)
+        } else {
+            0
+        };
+        used += free;
+        // The top of row `r`, of what is left over.
+        let more = |r: i32| {
+            if free == 0 {
+                0
+            } else {
+                quot(free as i64 * r as i64, rows as i64).unwrap_or(0) as i32
+            }
+        };
+
         let mut k = first;
         let mut c = parent.first;
         while c != NONE {
@@ -4057,9 +4111,9 @@ impl Tree {
                 let x1 = (avail * (col + 1) as i64 / n.max(1)) as i32 + col * gap;
                 let cell = Rect {
                     x: content.x + x0,
-                    y: content.y + row * (cell_h + gap),
+                    y: content.y + row * (cell_h + gap) + more(row),
                     w: x1 - x0,
-                    h: cell_h,
+                    h: cell_h + more(row + 1) - more(row),
                 };
                 let m = self.ext_of(idx).margin;
                 self.set_child(idx, cell.inset4(m), clip);
@@ -4067,8 +4121,7 @@ impl Tree {
             }
             c = next;
         }
-        let rows = (count + cols - 1) / cols.max(1);
-        rows * (cell_h + gap) - gap
+        used
     }
 
     /// Node `i`'s height (border box) when it is `w` fx wide (border box),
@@ -5009,7 +5062,8 @@ fn paint_layer(
     }
     if a & BG_PICTURE != 0 {
         // A picture (a `mask-image`): a tile at a time, from the one at
-        // or before the fill's corner along an axis that repeats.
+        // or before the fill's corner along an axis that repeats, until
+        // the fill is covered (or the list is full, which is said).
         let back = |d: i32, f: i32, w: i32, r: i32| {
             if r == BR_NONE {
                 d
@@ -5020,9 +5074,9 @@ fn paint_layer(
         };
         let (x0, y0) = (back(dx, fill.x, dw, rx), back(dy, fill.y, dh, ry));
         let mut y = y0;
-        while y < fill.y + fill.h && y < y0 + 16 * dh {
+        while y < fill.y + fill.h && !list.overflowed {
             let mut x = x0;
-            while x < fill.x + fill.w && x < x0 + 16 * dw {
+            while x < fill.x + fill.w && !list.overflowed {
                 list.push(Op::Picture {
                     rect: Rect { x, y, w: dw, h: dh },
                     clip: fill,

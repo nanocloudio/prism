@@ -41,8 +41,8 @@ use draw::{DrawList, Op, Rect, Rgba, FX, SIDE_ALL};
 use raster::SCRATCH_BPP;
 use text_out::Out;
 
-/// The largest frame width and band the probe renders: the profile's.
-const MAX_W: usize = tier::ACTIVE.max_w as usize;
+/// The largest frame width the probe renders, and the profile's band.
+const MAX_W: usize = if tier::ACTIVE.rasterises { 1280 } else { 480 };
 const MAX_BAND: usize = tier::ACTIVE.band_rows as usize;
 const SCRATCH: usize = MAX_W * MAX_BAND * SCRATCH_BPP;
 const BAND: usize = MAX_W * MAX_BAND * 2;

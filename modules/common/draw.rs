@@ -651,6 +651,11 @@ impl DrawList {
         &self.paints[(k as usize).min(self.paints.len().wrapping_sub(1))]
     }
 
+    /// The operations the list holds.
+    pub fn held(&self) -> usize {
+        self.len
+    }
+
     pub fn push(&mut self, op: Op) {
         if self.len < self.ops.len() {
             self.ops[self.len] = op;

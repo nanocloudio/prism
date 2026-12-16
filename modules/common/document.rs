@@ -2583,6 +2583,35 @@ pub fn nearest_scale(b: &[u8], want: i32) -> i32 {
     }
 }
 
+/// The ratio a session draws image `b` at on a surface that reports
+/// `want`: the nearest it serves, or, where a frame of that ratio does not
+/// fit, the largest it serves that does. When none fits, the least it
+/// serves. (`fits` holds of every ratio below one it holds of.)
+pub fn scale_within(b: &[u8], want: i32, fits: impl Fn(i32) -> bool) -> Result<i32, i32> {
+    let near = nearest_scale(b, want);
+    if fits(near) {
+        return Ok(near);
+    }
+    let (mut best, mut least) = (0, near);
+    if b.len() >= HEADER && b[..4] == MAGIC {
+        for &k in &b[H_SCALES..H_SCALES + MAX_SCALES] {
+            let k = k as i32;
+            if k == 0 {
+                break;
+            }
+            least = least.min(k);
+            if k > best && fits(k) {
+                best = k;
+            }
+        }
+    }
+    if best == 0 {
+        Err(least)
+    } else {
+        Ok(best)
+    }
+}
+
 /// The pictures section of an image `Doc::parse` has accepted, read from
 /// the header alone (for each band, without parsing the image again).
 pub fn pictures_of(b: &[u8]) -> Pictures<'_> {

@@ -1,0 +1,20 @@
+version = "0.1.0"
+hardware_targets = ["bcm2712", "linux"]
+
+# A surface of any size and device pixel ratio: one `SurfaceTraits` record,
+# as the authority of a window or a panel of that size sends it, and then
+# nothing.
+#
+# Params (PIC schema via define_params!): width and height, the viewport in
+# logical px, 0 to 65535 (default 800 x 480); dpr_eighths, surface pixels a
+# logical pixel in eighths (8 = 1x, the default; 0 = not reported).
+
+[[ports]]
+name = "events"
+direction = "output"
+content_type = "SurfaceTraits"
+buffer_size = 64
+max_record = 24
+
+[observability]
+exempt = "fixture: sends one record and finishes"

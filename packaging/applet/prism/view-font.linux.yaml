@@ -25,7 +25,8 @@ params:
     type: integer
     default: 1280
     min: 1
-    max: 4096
+    # The session's `frame_device_w`.
+    max: 3840
   view_height:
     type: integer
     default: 800

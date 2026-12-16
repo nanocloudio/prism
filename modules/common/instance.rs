@@ -466,8 +466,9 @@ impl Composing {
 /// The records each windowed list in view needs that the model does not
 /// hold (`model.rs`, Windows), as a `model.want`: `(list, first, count)`,
 /// a window of as many records as it holds, with the ones in view in its
-/// middle, so a little scrolling needs no other. Call after `compose`.
-pub fn wants(t: &Tree, model: &Model, mut f: impl FnMut(u32, usize, usize)) {
+/// middle, so a little scrolling needs no other; then how many are in
+/// view, which may be more than it holds. Call after `compose`.
+pub fn wants(t: &Tree, model: &Model, mut f: impl FnMut(u32, usize, usize, usize)) {
     t.windows_in_view(|list, total, first, count| {
         if count == 0 {
             return;
@@ -479,7 +480,7 @@ pub fn wants(t: &Tree, model: &Model, mut f: impl FnMut(u32, usize, usize)) {
         let size = model.max_items().min(total);
         let slack = size.saturating_sub(count) / 2;
         let start = first.saturating_sub(slack).min(total - size);
-        f(list, start, size);
+        f(list, start, size, count);
     });
 }
 

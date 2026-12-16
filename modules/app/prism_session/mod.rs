@@ -154,23 +154,24 @@ use tables::{Block, Table};
 // Sizes come from the build's tier profile (`profile.rs`).
 use tier::ACTIVE;
 
-/// Size used until a traits record arrives.
+/// Size used until a traits record arrives, no wider than `frame_device_w`.
 const DEFAULT_W: i32 = ACTIVE.default_w;
 const DEFAULT_H: i32 = ACTIVE.default_h;
-/// Largest frame composed. A larger viewport renders at this size and the
-/// sink scales it.
-const MAX_W: i32 = ACTIVE.max_w;
-const MAX_H: i32 = ACTIVE.max_h;
 const BAND_ROWS: i32 = ACTIVE.band_rows;
 
-const MIN_W: i32 = 240;
-const MIN_H: i32 = 160;
-
-/// Largest device pixel ratio drawn, and the most device pixels a frame
-/// may have: a ratio that would exceed it is lowered, as Truffle's shell
-/// did. The display sink's byte budget must cover it.
-const MAX_SCALE: i32 = ACTIVE.max_scale;
-const MAX_DEVICE_PX: i32 = 4_200_000;
+/// The widest frame a build draws, in device pixels: the most an
+/// instance's `frame_device_w` may be. Where the session draws pixels, its
+/// renderer's bands are this wide; where it sends a draw list, the bound is
+/// `MAX_DEV_H`'s.
+const MAX_DEV_W: u32 = if ACTIVE.rasterises {
+    render::MAX_WIDTH as u32
+} else {
+    i16::MAX as u32
+};
+/// The tallest frame, in device pixels: a pointer's place on it is an
+/// `i16` (`input::pointer`). Its height sizes nothing here, a band being
+/// held at a time.
+const MAX_DEV_H: i32 = i16::MAX as i32;
 
 // A session that does not draw pixels itself (the panel's: its driver
 // draws the list) holds no band. One that does draws with Fluxor's
@@ -337,6 +338,8 @@ struct Session {
     dev_w: i32,
     dev_h: i32,
     size_class: u8,
+    /// Whether the size wanted was refused, and said (`too_large`).
+    refused_size: bool,
     /// Geometry most recently reported, applied at the next frame start.
     want_w: i32,
     want_h: i32,
@@ -960,7 +963,7 @@ mod params_def {
             => |s, d, len| {};
         41, draw_bytes, u32, super::DEFAULTS[super::H_DRAW_BYTES]
             => |s, d, len| {};
-        42, frame_device_w, u32, super::DEFAULTS[super::H_FRAME_W]
+        42, frame_device_w, u32, super::DEFAULTS[super::H_FRAME_W], range 1..=super::MAX_DEV_W
             => |s, d, len| {};
         43, pack_bytes, u32, super::DEFAULTS[super::H_PACK_BYTES]
             => |s, d, len| {};
@@ -981,10 +984,6 @@ const MAKE_BUILD: u8 = 4;
 const SINK_NONE: u8 = 0;
 const SINK_LAYOUT: u8 = 1;
 const SINK_FRAME: u8 = 2;
-
-fn clamp_dims(w: i32, h: i32) -> (i32, i32) {
-    (w.max(MIN_W).min(MAX_W), h.max(MIN_H).min(MAX_H))
-}
 
 fn log(s: &Session, msg: &[u8]) {
     unsafe { dev_log(&*s.syscalls, 3, msg.as_ptr(), msg.len()) };
@@ -1013,31 +1012,81 @@ fn zeroed(s: &Session, size: usize, what: &[u8]) -> *mut u8 {
 /// the held glyph pack), each a step under its 40 ms deadline.
 #[inline(never)]
 fn begin_frame(s: &mut Session) {
+    let Some(k) = frame_scale(s) else {
+        s.dirty = false;
+        return;
+    };
     s.width = s.want_w;
     s.height = s.want_h;
     s.size_class = s.want_class;
-    // The device pixel ratio in eighths (`draw::K1`), as the surface
-    // reports it, within the profile's and the frame's bounds.
-    // The nearest ratio the document serves: glyph strikes and pictures
-    // exist there.
-    let want = document::nearest_scale(&s.doc[..s.doc_len], s.want_scale);
-    let mut k = want.max(draw::K1).min(MAX_SCALE * draw::K1);
-    let px = |v: i32, k: i32| (v * k + 4) / 8;
-    while k > draw::K1 && px(s.width, k) * px(s.height, k) > MAX_DEVICE_PX {
-        k -= 1;
-    }
     if k != s.scale {
         say_scale(s, k);
     }
     s.scale = k;
-    s.dev_w = px(s.width, k);
-    s.dev_h = px(s.height, k);
+    s.dev_w = device_px(s.width, k);
+    s.dev_h = device_px(s.height, k);
 
     // What changes from here on asks for the next frame.
     s.dirty = false;
     s.frame_tick = s.tick;
     s.composing = instance::Composing::begin(&s.tree, &mut s.input, s.width, s.height);
     build_frame(s);
+}
+
+/// `v` CSS pixels at ratio `k` (eighths), in whole device pixels.
+fn device_px(v: i32, k: i32) -> i32 {
+    (v * k + 4) / 8
+}
+
+/// The device pixel ratio, in eighths (`draw::K1`), of a frame of the size
+/// the surface reports; none when it gets no frame.
+///
+/// The layout is always the surface's own size. The ratio is the nearest the
+/// document serves (glyph strikes and pictures exist there), or the largest
+/// it serves at which the frame fits: a lower ratio changes how finely the
+/// frame is drawn, never where its boxes are. A surface too large at every
+/// one gets no frame, and one with no area (a window folded away) has
+/// nowhere to draw one: what was drawn last stays until the surface changes.
+#[inline(never)]
+fn frame_scale(s: &mut Session) -> Option<i32> {
+    let (w, h) = (s.want_w, s.want_h);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let most = s.holds[H_FRAME_W] as i32;
+    let fits = |k: i32| device_px(w, k) <= most && device_px(h, k) <= MAX_DEV_H;
+    match document::scale_within(&s.doc[..s.doc_len], s.want_scale, fits) {
+        Ok(k) => Some(k),
+        Err(least) => {
+            too_large(s, device_px(w, least), most);
+            None
+        }
+    }
+}
+
+/// Say, once for each size the surface has, that it gets no frame: its
+/// width `needs` device pixels at the lowest ratio the document serves and
+/// the session draws `most`, or else it is too tall.
+#[cold]
+#[inline(never)]
+fn too_large(s: &mut Session, needs: i32, most: i32) {
+    if core::mem::replace(&mut s.refused_size, true) {
+        return;
+    }
+    if needs > most {
+        short(
+            s,
+            b"the surface needs",
+            b"frame_device_w",
+            needs as u32,
+            most as u32,
+        );
+    } else {
+        log(
+            s,
+            b"[prism] the surface is taller than 32767 device pixels: no frame is drawn",
+        );
+    }
 }
 
 /// Build the tree from the document and the model.
@@ -1109,12 +1158,38 @@ fn paint_frame(s: &mut Session) {
     }
     build_tree(s);
     if s.tree.overflowed || s.list.overflowed {
-        log(s, b"[prism] frame truncated: node or op capacity exceeded");
+        truncated(s);
     }
     if s.tree.refused {
         log(s, b"[prism] refused: text the model binds holds right-to-left characters outside a paragraph whose bidi levels the document compiled with (UAX #9); not drawn");
     }
     s.making = MAKE_FINISH;
+}
+
+/// Say that the frame on screen is cut short, and which capacity cut it: a
+/// larger surface shows more of a long list, and takes more of each.
+#[cold]
+#[inline(never)]
+fn truncated(s: &Session) {
+    for (name, k, n) in [
+        (&b"max_nodes"[..], cap::C_NODES, s.tree.len()),
+        (b"max_ops", cap::C_OPS, s.list.held()),
+    ] {
+        if n >= s.holds[k] as usize {
+            short(
+                s,
+                b"frame truncated: it needs more than",
+                name,
+                n as u32,
+                s.holds[k],
+            );
+            return;
+        }
+    }
+    log(
+        s,
+        b"[prism] frame truncated: the text, edges, glyphs or paints it needs are more than the session holds",
+    );
 }
 
 /// The frame's last phase: encode the draw list for the draw output, or
@@ -2188,9 +2263,8 @@ fn read_traits(s: &mut Session) {
         if b[0] != st::MSG_TRAITS || b[21] == st::DISPLAY_HEADLESS {
             continue;
         }
-        let vw = u16::from_le_bytes([b[4], b[5]]) as i32;
-        let vh = u16::from_le_bytes([b[6], b[7]]) as i32;
-        let (w, h) = clamp_dims(vw, vh);
+        let w = u16::from_le_bytes([b[4], b[5]]) as i32;
+        let h = u16::from_le_bytes([b[6], b[7]]) as i32;
         // Device pixel ratio x 8 (0 unreported, so 1), kept in eighths.
         let dpr8 = b[22] as i32;
         let k = if dpr8 == 0 { draw::K1 } else { dpr8 };
@@ -2199,6 +2273,7 @@ fn read_traits(s: &mut Session) {
             s.want_h = h;
             s.want_scale = k;
             s.want_class = b[2];
+            s.refused_size = false;
             s.dirty = true;
         }
     }
@@ -2924,19 +2999,33 @@ fn say_scale(s: &Session, k: i32) {
 
 /// When a windowed list in view needs records the model does not hold,
 /// ask the application for them (`model.want`, `model.rs`), once for each
-/// window asked for.
+/// window asked for; and say when more are in view than it holds.
 #[inline(never)]
 fn ask_for_records(s: &mut Session) {
     let mut want = None;
-    instance::wants(&s.tree, &s.model, |list, first, n| {
+    instance::wants(&s.tree, &s.model, |list, first, n, shown| {
         if want.is_none() {
-            want = Some((list, first, n));
+            want = Some((list, first, n, shown));
         }
     });
-    let Some((list, first, n)) = want else {
+    let Some((list, first, n, shown)) = want else {
         return;
     };
-    if s.commands_out < 0 || s.asked == (list, first as u32) {
+    if s.asked == (list, first as u32) {
+        return;
+    }
+    // A list's records past those held are drawn empty.
+    if shown > n {
+        short(
+            s,
+            b"a list shows more records than",
+            b"max_items",
+            shown as u32,
+            s.holds[cap::C_ITEMS],
+        );
+    }
+    if s.commands_out < 0 {
+        s.asked = (list, first as u32);
         return;
     }
     let mut p = [0u8; 10];
@@ -3539,7 +3628,7 @@ pub unsafe extern "C" fn module_new(
             }
         }
         s.want_scale = draw::K1;
-        s.want_w = DEFAULT_W;
+        s.want_w = DEFAULT_W.min(s.holds[H_FRAME_W] as i32);
         s.want_h = DEFAULT_H;
         s.want_class = st::SIZE_EXPANDED;
         s.dirty = true;

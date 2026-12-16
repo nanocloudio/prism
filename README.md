@@ -36,7 +36,7 @@ That split is what lets one engine cover very different machines:
 
 <p align="center">
   <img src="docs/diagrams/tiers.svg"
-       alt="Shared cores built in two tiers. The panel tier targets an RP2350: surfaces up to 480 by 480 at 1x, a 120 KiB session, a draw list sent to the panel driver. The interactive tier targets Linux and the browser: surfaces up to 1280 by 1024 at up to 3x, a 4 MiB session, frames rasterised in bands. A panel image is admitted by an interactive session, not the reverse."
+       alt="Shared cores built in two tiers. The panel tier targets an RP2350: one device pixel ratio, a 120 KiB session, a draw list sent to the panel driver. The interactive tier targets Linux and the browser: up to 3x, frames up to 3840 device pixels wide, a 4 MiB session, frames rasterised in bands. A panel image is admitted by an interactive session, not the reverse."
        width="920">
 </p>
 
