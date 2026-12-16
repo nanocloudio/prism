@@ -465,10 +465,9 @@ impl Composing {
 
 /// The records each windowed list in view needs that the model does not
 /// hold (`model.rs`, Windows), as a `model.want`: `(list, first, count)`,
-/// a window of up to `MAX_ITEMS` records with the ones in view in its
+/// a window of as many records as it holds, with the ones in view in its
 /// middle, so a little scrolling needs no other. Call after `compose`.
 pub fn wants(t: &Tree, model: &Model, mut f: impl FnMut(u32, usize, usize)) {
-    use super::model::MAX_ITEMS;
     t.windows_in_view(|list, total, first, count| {
         if count == 0 {
             return;
@@ -477,7 +476,7 @@ pub fn wants(t: &Tree, model: &Model, mut f: impl FnMut(u32, usize, usize)) {
         if first >= held && first + count <= held + n {
             return;
         }
-        let size = MAX_ITEMS.min(total);
+        let size = model.max_items().min(total);
         let slack = size.saturating_sub(count) / 2;
         let start = first.saturating_sub(slack).min(total - size);
         f(list, start, size);

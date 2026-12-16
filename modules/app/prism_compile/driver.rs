@@ -82,6 +82,9 @@ pub enum Progress {
     Done(i32),
 }
 
+/// The longest `capacities` param: every figure an image records.
+pub const MAX_CAPACITIES_PARAM: usize = 400;
+
 pub struct Driver {
     /// The HTML file, the glyph packs (`fonts`, comma-separated paths),
     /// the device scales the build serves and the tier profile.
@@ -93,6 +96,10 @@ pub struct Driver {
     pub scales_len: usize,
     pub profile: [u8; 16],
     pub profile_len: usize,
+    /// The `capacities` param: the session's figures, where its graph
+    /// states them.
+    pub capacities: [u8; MAX_CAPACITIES_PARAM],
+    pub capacities_len: usize,
     /// The `ops` param: the draw consumer's operations.
     pub ops: [u8; 256],
     pub ops_len: usize,
@@ -1396,6 +1403,10 @@ impl Driver {
             let profile = self.profile;
             self.c
                 .set_profile(crate::document::fixed::at(&profile, ..self.profile_len));
+            self.c.set_capacities(crate::document::fixed::at(
+                &self.capacities,
+                ..self.capacities_len,
+            ));
             let ops = self.ops;
             self.c
                 .set_ops(crate::document::fixed::at(&ops, ..self.ops_len));

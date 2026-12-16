@@ -1,10 +1,11 @@
 //! Tier profiles.
 //!
 //! Prism is one engine admitted in tiers. A profile is a
-//! tier's capacities (what a session built for it holds, and so what a
-//! document compiled for it may need) and its capabilities (`CAP_*`: what
-//! it can do at all). A session sizes its state from the profile its build
-//! variant names (`tier::ACTIVE`); the compiler checks a document against
+//! tier's capacities (the most a document compiled for it may need) and
+//! its capabilities (`CAP_*`: what it can do at all). A session has the
+//! capabilities of the profile its build variant names (`tier::ACTIVE`),
+//! and holds of each capacity what its params say (`tables.rs`); a module
+//! with no such params holds its profile's. The compiler checks a document against
 //! the profile its `profile` param names and records in the image that
 //! profile and the capabilities the document needs. A session admits an
 //! image when its own profile contains the image's (`contains`: every
@@ -223,7 +224,8 @@ pub struct Profile {
     pub max_glyphs: usize,
     /// Most stops one gradient paints with once its colour hints and ends
     /// are resolved: the draw consumer's `gradient_stops` (`draw_raster`'s
-    /// `panel` build takes 16, its default 32).
+    /// `panel` build takes 16, its default 32). A build's, never an
+    /// instance's: resolving one takes an array of them on the stack.
     pub gradient_stops: u8,
     /// Most different gradients, shadow lists, clip shapes and transforms
     /// (each) a document's tree holds; the compiler refuses more.
@@ -235,15 +237,13 @@ pub struct Profile {
     pub item_text: usize,
 
     // Fonts (fonts.rs, inline.rs).
-    /// Most glyph packs a document uses, and the longest `fonts` param.
+    /// Most glyph packs a document uses, and the longest `fonts` param. A
+    /// build's, never an instance's: each face is state every glyph reads.
     pub max_faces: usize,
     pub max_fonts_param: usize,
-    /// Bytes the session's heap holds for glyph packs read from files; 0
-    /// where packs are read in place (a host build of the profile, whose
-    /// assets are files, still gets room: the session's `PACK_ARENA`).
-    pub pack_arena: u32,
-    /// Shaped text entries, the longest segment shaped at once, and fonts
-    /// a document's text uses.
+    /// Shaped text entries, the longest segment shaped at once (a build's,
+    /// never an instance's: shaping one takes arrays of it on the stack),
+    /// and fonts a document's text uses.
     pub max_shaped: usize,
     pub segment: usize,
     pub text_fonts: usize,
@@ -260,7 +260,8 @@ pub struct Profile {
     pub max_h: i32,
     pub band_rows: i32,
     pub max_scale: i32,
-    /// The session's state budget, in bytes: its build fails above it.
+    /// The session's state budget, in bytes, its tables apart (they are
+    /// its heap's): its build fails above it.
     pub session_state: usize,
     /// Whether its session draws pixels itself (`pixels`, a band at a
     /// time) as well as sending its draw list (`draw`, `VideoDraw`). A
@@ -281,10 +282,6 @@ pub struct Profile {
     pub animates: u8,
     /// The session's code budget (`Code`). Not a document capacity.
     pub code: Code,
-    /// Bytes the session's heap holds for one frame's `VideoDraw` stream,
-    /// resource definitions included (a strike is defined once a stream,
-    /// on the first frame that draws it).
-    pub draw_bytes: u32,
 }
 
 /// Animated property classes (`Profile::animates`): `opacity`,
@@ -318,7 +315,6 @@ pub const PANEL: Profile = Profile {
     // `program:<slot>`, on Linux the asset's absolute path. The same build
     // reads both (the tier, not the target, sizes the module).
     max_fonts_param: 256,
-    pack_arena: 0,
     // Every character the document shapes, over all its text at once:
     // the panel menu's nine tiles at `data-max` shape up to 619.
     max_shaped: 640,
@@ -331,8 +327,7 @@ pub const PANEL: Profile = Profile {
     max_h: 480,
     band_rows: 8,
     max_scale: 1,
-    // Every module on the RP2350 shares a 240 KB state arena; the panel
-    // driver takes most of the rest.
+    // What no capacity sizes is 11.6 KB on Thumb, 12.2 on AArch64.
     session_state: 120 * 1024,
     rasterises: false,
     // A few thumbnails at most.
@@ -349,8 +344,6 @@ pub const PANEL: Profile = Profile {
         a64: 224 * 1024,
         wasm: 264 * 1024,
     },
-    // Records only: the panel's driver holds the packs (`RES_REF`).
-    draw_bytes: 16 * 1024,
 };
 
 pub const INTERACTIVE: Profile = Profile {
@@ -384,7 +377,6 @@ pub const INTERACTIVE: Profile = Profile {
     max_faces: 8,
     // Eight faces' paths: a host's asset paths run to about 90 bytes.
     max_fonts_param: 1024,
-    pack_arena: 64 * 1024 * 1024,
     max_shaped: 4096,
     segment: 128,
     text_fonts: 32,
@@ -396,7 +388,7 @@ pub const INTERACTIVE: Profile = Profile {
     max_h: 1024,
     band_rows: 32,
     max_scale: 3,
-    // 3.2 MB today.
+    // What no capacity sizes is 42.9 KB on Thumb, 44.5 on AArch64.
     session_state: 4 * 1024 * 1024,
     rasterises: true,
     max_images: 16,
@@ -416,9 +408,6 @@ pub const INTERACTIVE: Profile = Profile {
         a64: 421536 + 4 * 1024,
         wasm: 516456 + 4 * 1024,
     },
-    // A first frame defines its strikes: about 400 KB for a 16 px face of
-    // a monospace font with a full character set.
-    draw_bytes: 4 * 1024 * 1024,
 };
 
 /// The profile a `profile` param names.
@@ -521,6 +510,38 @@ pub const fn capacities(p: &Profile) -> [u32; CAPACITIES] {
     c
 }
 
+/// Give `p` the figure `v` of capacity `C_*`, if it is one a graph states
+/// and at most what `p` holds.
+pub fn state(p: &mut Profile, k: usize, v: u32) -> bool {
+    if k >= CAPACITIES || v > capacities(p)[k] {
+        return false;
+    }
+    let n = v as usize;
+    match k {
+        C_NODES => p.max_nodes = n,
+        C_TEXT => p.max_text = n,
+        C_EXT => p.max_ext = n,
+        C_SPLITS => p.max_splits = n,
+        C_FLEX => p.max_flex = n,
+        C_FLOATS => p.max_floats = n,
+        C_DEPTH => p.max_depth = n,
+        C_OPS => p.max_ops = n,
+        C_GLYPHS => p.max_glyphs = n,
+        C_EFFECTS => p.effect_entries = v as u8,
+        C_ITEMS => p.max_items = n,
+        C_ITEM_TEXT => p.item_text = n,
+        C_FONTS => p.text_fonts = n,
+        C_SHAPED => p.max_shaped = n,
+        C_IMAGES => p.max_images = n,
+        C_IMAGE_SIDE => p.image_side = n,
+        C_MEDIA => p.max_media = n,
+        C_DOC_BYTES => p.doc_bytes = n,
+        // A build fixes the others.
+        _ => return false,
+    }
+    true
+}
+
 /// Why a session refuses an image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refusal {
@@ -543,8 +564,6 @@ pub struct Admits {
     caps: u32,
     /// The profiles its own holds (`holds`), a bit for each id.
     ids: u32,
-    /// What it holds of each capacity (`capacities`).
-    pub holds: [u32; CAPACITIES],
 }
 
 pub const fn admits(session: &Profile) -> Admits {
@@ -558,17 +577,17 @@ pub const fn admits(session: &Profile) -> Admits {
     Admits {
         caps: session.caps,
         ids,
-        holds: capacities(session),
     }
 }
 
-/// Whether the session `by` describes admits an image compiled for the
-/// profile `id` that needs the capabilities `needs` and the capacities
-/// `record` (as the image has them, a little-endian u32 each): the
-/// capabilities first, then the capacities, then that the session's
-/// profile holds what the image's does.
+/// Whether the session `by` describes, holding `holds` of each capacity,
+/// admits an image compiled for the profile `id` that needs the
+/// capabilities `needs` and the capacities `record` (as the image has them,
+/// a little-endian u32 each): the capabilities first, then the capacities,
+/// then that the session's profile holds what the image's does.
 pub const fn admit(
     by: &Admits,
+    holds: &[u32; CAPACITIES],
     id: u8,
     needs: u32,
     record: &[u8; 4 * CAPACITIES],
@@ -581,7 +600,7 @@ pub const fn admit(
     while k < CAPACITIES {
         let o = 4 * k;
         let needs = u32::from_le_bytes([record[o], record[o + 1], record[o + 2], record[o + 3]]);
-        if needs > by.holds[k] {
+        if needs > holds[k] {
             return Err(Refusal::Capacity(k, needs));
         }
         k += 1;
@@ -620,31 +639,76 @@ const fn record(p: &Profile) -> [u8; 4 * CAPACITIES] {
     }
     r
 }
-const _: () = assert!(admit(&admits(&KIOSK), 0, CAP_TEXT | CAP_MEDIA, &NOTHING).is_ok());
-const _: () = assert!(admit(&admits(&TABLED), 0, CAP_TEXT | CAP_TABLES, &NOTHING).is_ok());
+const _: () = assert!(admit(
+    &admits(&KIOSK),
+    &capacities(&KIOSK),
+    0,
+    CAP_TEXT | CAP_MEDIA,
+    &NOTHING
+)
+.is_ok());
+const _: () = assert!(admit(
+    &admits(&TABLED),
+    &capacities(&TABLED),
+    0,
+    CAP_TEXT | CAP_TABLES,
+    &NOTHING
+)
+.is_ok());
 const _: () = assert!(matches!(
-    admit(&admits(&KIOSK), 0, CAP_TEXT | CAP_TABLES, &NOTHING),
+    admit(
+        &admits(&KIOSK),
+        &capacities(&KIOSK),
+        0,
+        CAP_TEXT | CAP_TABLES,
+        &NOTHING
+    ),
     Err(Refusal::Capability(CAP_TABLES))
 ));
 const _: () = assert!(matches!(
-    admit(&admits(&TABLED), 0, CAP_MEDIA, &NOTHING),
+    admit(
+        &admits(&TABLED),
+        &capacities(&TABLED),
+        0,
+        CAP_MEDIA,
+        &NOTHING
+    ),
     Err(Refusal::Capability(CAP_MEDIA))
 ));
 // The shipped profiles: each holds what it says it does; a panel refuses
 // an interactive image for the first capacity it needs more of, and for
 // its profile when it needs nothing the panel lacks; an unknown id is
 // refused.
-const _: () = assert!(admit(&admits(&PANEL), 0, 0, &record(&PANEL)).is_ok());
+const _: () = assert!(admit(&admits(&PANEL), &capacities(&PANEL), 0, 0, &record(&PANEL)).is_ok());
 const _: () = assert!(matches!(
-    admit(&admits(&PANEL), 1, CAP_TEXT, &record(&INTERACTIVE)),
+    admit(
+        &admits(&PANEL),
+        &capacities(&PANEL),
+        1,
+        CAP_TEXT,
+        &record(&INTERACTIVE)
+    ),
     Err(Refusal::Capacity(C_NODES, 256))
 ));
 const _: () = assert!(matches!(
-    admit(&admits(&PANEL), 1, CAP_TEXT, &NOTHING),
+    admit(&admits(&PANEL), &capacities(&PANEL), 1, CAP_TEXT, &NOTHING),
     Err(Refusal::Profile)
 ));
-const _: () = assert!(admit(&admits(&INTERACTIVE), 0, CAP_TEXT, &record(&PANEL)).is_ok());
+const _: () = assert!(admit(
+    &admits(&INTERACTIVE),
+    &capacities(&INTERACTIVE),
+    0,
+    CAP_TEXT,
+    &record(&PANEL)
+)
+.is_ok());
 const _: () = assert!(matches!(
-    admit(&admits(&INTERACTIVE), 9, 0, &NOTHING),
+    admit(
+        &admits(&INTERACTIVE),
+        &capacities(&INTERACTIVE),
+        9,
+        0,
+        &NOTHING
+    ),
     Err(Refusal::Profile)
 ));

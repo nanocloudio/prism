@@ -36,7 +36,7 @@ pub mod layout;
 #[path = "../../common/model.rs"]
 pub mod model;
 // The tier profile, from the model contract that mounts it.
-use model::{profile, tier};
+use model::{profile, tables, tier};
 #[path = "../../common/shape.rs"]
 pub mod shape;
 
@@ -77,7 +77,11 @@ struct Feed {
     /// Send a snapshot after a snapshot for ever, as an application whose
     /// state never rests: the next track each time.
     restless: bool,
+    /// What the tables of the above are carved from.
+    held: tables::Held<HELD>,
 }
+
+const HELD: usize = tables::bytes(&[], Model::item_bytes(&tables::HOLDS));
 
 const STATE_SIZE: usize = core::mem::size_of::<Feed>();
 fluxor_rt::module_facts! { state: Feed }
@@ -282,6 +286,11 @@ pub unsafe extern "C" fn module_new(
         }
         ptr::write_bytes(state, 0, STATE_SIZE);
         let s = &mut *(state as *mut Feed);
+        let mut b = s.held.block();
+        s.model.carve(&mut b);
+        if !b.whole() {
+            return -4;
+        }
         s.syscalls = syscalls as *const SyscallTable;
         s.commands_in = in_chan;
         s.model_out = out_chan;

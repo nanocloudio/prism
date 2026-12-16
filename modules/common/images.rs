@@ -18,16 +18,16 @@
 //! fill it in. The image is drawn once every byte has arrived. When the
 //! store is full, the slot least recently started is reused.
 //!
-//! Self-contained (no `super::` imports), like `model.rs`, so a producer in
-//! another project mounts it from `prism-common`.
+//! Imports `model.rs` alone, mounted beside it, so a producer in another
+//! project mounts the two from `prism-common`.
 
 pub const MSG_IMAGE: u32 = fnv(b"model.image");
 
 // Indexing through one cold fault (`fixed.rs`), mounted here as
-// `model.rs` mounts it, so this file stays self-contained.
+// `model.rs` mounts it.
 #[allow(
     clippy::duplicate_mod,
-    reason = "fixed.rs is generic types only; images.rs mounts its own copy so a producer mounts this file alone"
+    reason = "fixed.rs is generic types only; images.rs mounts its own copy as every file that indexes does"
 )]
 #[path = "fixed.rs"]
 pub mod fixed;
@@ -38,27 +38,16 @@ pub const CHUNK: usize = 4096;
 /// Header before the pixels in a `model.image` payload.
 pub const HEADER: usize = 12;
 
-// The capacities follow the build's tier profile, as
-// `model.rs`'s do: `profile.rs` and `tier.rs` sit beside this file and
-// import nothing else, so mounting them here keeps it self-contained.
-#[allow(
-    clippy::duplicate_mod,
-    reason = "profile.rs is consts only; images.rs mounts its own copy beside model.rs's so this file stays self-contained"
-)]
-#[path = "profile.rs"]
-pub mod profile;
-#[allow(
-    clippy::duplicate_mod,
-    reason = "tier.rs selects only the build tier's consts; mounted here beside model.rs's copy so images.rs stands alone"
-)]
-#[path = "tier.rs"]
-pub mod tier;
+// The capacities and the tables they size are `model.rs`'s: a producer
+// mounts the two files side by side.
+use super::model::profile::{CAPACITIES, C_IMAGES, C_IMAGE_SIDE};
+use super::model::tables::{Block, Table};
+use super::model::tier;
 
-/// Images held, and the longest side of one: the build's profile's.
-pub const MAX_IMAGES: usize = tier::ACTIVE.max_images;
-pub const MAX_SIDE: usize = tier::ACTIVE.image_side;
-
-const SLOT_BYTES: usize = MAX_SIDE * MAX_SIDE * 2;
+/// Bytes of an image `side` pixels a side.
+pub const fn slot_bytes(side: usize) -> usize {
+    side.saturating_mul(side).saturating_mul(2)
+}
 
 /// Document images (`<img src>`): decoded at natural size by a
 /// provider the graph wires, as straight-alpha RGBA8, and held by the
@@ -87,15 +76,22 @@ const fn fnv(name: &[u8]) -> u32 {
     h
 }
 
+/// An application image held: its key (0: none), size, the bytes of it
+/// received, and the order slots were started in, for reuse.
+struct Slot {
+    key: u32,
+    filled: u32,
+    age: u32,
+    w: u16,
+    h: u16,
+}
+
 pub struct Images {
-    keys: Arr<u32, MAX_IMAGES>,
-    w: Arr<u16, MAX_IMAGES>,
-    h: Arr<u16, MAX_IMAGES>,
-    filled: Arr<u32, MAX_IMAGES>,
-    /// Order slots were started in, for reuse.
-    age: Arr<u32, MAX_IMAGES>,
+    slots: Table<Slot>,
     clock: u32,
-    data: Arr<[u8; SLOT_BYTES], MAX_IMAGES>,
+    /// The slots' pixels, `side * side * 2` bytes each.
+    data: Table<u8>,
+    side: usize,
     /// Document images: key, width, height and pixels (RGBA8, `w * h * 4`
     /// bytes at `px`, a block the holder owns); key 0 is a free entry.
     held: Arr<(u32, u16, u16, *const u8), MAX_HELD>,
@@ -111,24 +107,31 @@ pub struct Image<'a> {
     pub rgba: bool,
 }
 
-impl Default for Images {
-    fn default() -> Images {
-        Images::new()
-    }
-}
-
 impl Images {
-    pub const fn new() -> Images {
-        Images {
-            keys: Arr([0; MAX_IMAGES]),
-            w: Arr([0; MAX_IMAGES]),
-            h: Arr([0; MAX_IMAGES]),
-            filled: Arr([0; MAX_IMAGES]),
-            age: Arr([0; MAX_IMAGES]),
-            clock: 0,
-            data: Arr([[0; SLOT_BYTES]; MAX_IMAGES]),
-            held: Arr([(0, 0, 0, core::ptr::null()); MAX_HELD]),
-        }
+    /// Bytes its tables take for each image, beside the pixels
+    /// (`pixel_bytes`).
+    pub const EACH: [u32; CAPACITIES] = {
+        let mut e = [0; CAPACITIES];
+        e[C_IMAGES] = core::mem::size_of::<Slot>() as u32;
+        e
+    };
+
+    /// Bytes of the pixels of as many images as `holds` says, of the
+    /// longest side it says.
+    pub const fn pixel_bytes(holds: &[u32; CAPACITIES]) -> usize {
+        slot_bytes(holds[C_IMAGE_SIDE] as usize).saturating_mul(holds[C_IMAGES] as usize)
+    }
+
+    /// Take its tables from `b`.
+    pub fn carve(&mut self, b: &mut Block) {
+        self.side = b.held(C_IMAGE_SIDE);
+        b.fill(&mut self.slots, C_IMAGES);
+        b.take(&mut self.data, Self::pixel_bytes(b.holds));
+    }
+
+    /// The longest side of an image held, in pixels.
+    pub fn side(&self) -> usize {
+        self.side
     }
 
     /// Hold document image `key`: `w` x `h` RGBA8 pixels at `px`, which
@@ -169,7 +172,7 @@ impl Images {
         if key == 0 {
             return None;
         }
-        (0..MAX_IMAGES).find(|&i| self.keys[i] == key)
+        self.slots.iter().position(|s| s.key == key)
     }
 
     /// The complete image with this key.
@@ -185,14 +188,16 @@ impl Images {
             });
         }
         let i = self.slot(key)?;
-        let len = self.w[i] as u32 * self.h[i] as u32 * 2;
-        if len == 0 || self.filled[i] < len {
+        let s = &self.slots[i];
+        let len = s.w as u32 * s.h as u32 * 2;
+        if len == 0 || s.filled < len {
             return None;
         }
+        let at = i * slot_bytes(self.side);
         Some(Image {
-            w: self.w[i] as i32,
-            h: self.h[i] as i32,
-            px: fixed::at(&self.data[i], ..len as usize),
+            w: s.w as i32,
+            h: s.h as i32,
+            px: &self.data[at..at + len as usize],
             rgba: false,
         })
     }
@@ -200,7 +205,8 @@ impl Images {
     /// Store pixels at `offset` of image `key`, sized `w` x `h`. Returns
     /// whether the image is now complete.
     pub fn put(&mut self, key: u32, w: usize, h: usize, offset: usize, bytes: &[u8]) -> bool {
-        if key == 0 || w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+        let side = self.side;
+        if key == 0 || w == 0 || h == 0 || w > side || h > side {
             return false;
         }
         let len = w * h * 2;
@@ -211,36 +217,33 @@ impl Images {
                     return false;
                 }
                 // Start afresh: the same slot, a free one, or the oldest.
-                let i = found.unwrap_or_else(|| {
-                    (0..MAX_IMAGES)
-                        .find(|&i| self.keys[i] == 0)
-                        .unwrap_or_else(|| {
-                            let mut oldest = 0;
-                            for i in 1..MAX_IMAGES {
-                                if self.age[i] < self.age[oldest] {
-                                    oldest = i;
-                                }
-                            }
-                            oldest
-                        })
-                });
+                let Some(i) = found
+                    .or_else(|| self.slots.iter().position(|s| s.key == 0))
+                    .or_else(|| (0..self.slots.len()).min_by_key(|&i| self.slots[i].age))
+                else {
+                    return false;
+                };
                 self.clock = self.clock.wrapping_add(1);
-                self.keys[i] = key;
-                self.w[i] = w as u16;
-                self.h[i] = h as u16;
-                self.filled[i] = 0;
-                self.age[i] = self.clock;
+                self.slots[i] = Slot {
+                    key,
+                    filled: 0,
+                    age: self.clock,
+                    w: w as u16,
+                    h: h as u16,
+                };
                 i
             }
         };
-        if self.w[i] as usize != w || self.h[i] as usize != h || offset >= len {
+        let s = &mut self.slots[i];
+        if s.w as usize != w || s.h as usize != h || offset >= len {
             return false;
         }
         let n = bytes.len().min(len - offset);
-        fixed::at_mut(&mut self.data[i], offset..offset + n).copy_from_slice(&bytes[..n]);
+        let at = i * slot_bytes(side) + offset;
+        self.data[at..at + n].copy_from_slice(&bytes[..n]);
         // Chunks arrive in order; `filled` is the high-water mark.
-        self.filled[i] = self.filled[i].max((offset + n) as u32);
-        self.filled[i] as usize >= len
+        s.filled = s.filled.max((offset + n) as u32);
+        s.filled as usize >= len
     }
 
     /// Apply a `model.image` payload. Returns whether an image completed.

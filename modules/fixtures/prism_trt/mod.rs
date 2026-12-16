@@ -25,8 +25,11 @@ pub mod fonts;
 pub mod profile;
 #[path = "../../common/shape.rs"]
 pub mod shape;
+#[path = "../../common/tables.rs"]
+pub mod tables;
 #[path = "../../common/tier.rs"]
 pub mod tier;
+use draw::fixed;
 
 use shape::Script;
 

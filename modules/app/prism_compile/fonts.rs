@@ -2609,7 +2609,7 @@ impl C {
             ));
         }
         // As `inline::BIDI_MAX` for the profile.
-        let most = if self.profile.max_shaped < 1024 {
+        let most = if self.profile.id == profile::PANEL.id {
             64
         } else {
             512

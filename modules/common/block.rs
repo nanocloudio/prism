@@ -36,15 +36,10 @@ use super::super::document::{AR_BORDER_BOX, AR_CONTENT, CL_LEFT, CL_RIGHT, FL_LE
 use core::cell::Cell;
 
 use super::super::draw::Rect;
-use super::{cross_place, Align, Arr, Kind, TextAlign, Tree, Work, ARMED, DIR_RTL, MAX_FLEX, NONE};
-
-/// Floats one formatting context places; past that, a float sits where the
-/// flow is (the compiler refuses more).
-const MAX_FLOATS: usize = super::super::tier::ACTIVE.max_floats;
-
-/// How deep blocks nest in one flow (`Tree::flow`): no deeper than
-/// elements do.
-const MAX_DEPTH: usize = super::super::tier::ACTIVE.max_depth;
+use super::super::profile::{CAPACITIES, C_DEPTH, C_FLEX, C_FLOATS};
+use super::super::tables::{Block, Table};
+use super::{cross_place, Align, Kind, TextAlign, Tree, Work, ARMED, DIR_RTL, NONE};
+use core::mem::size_of;
 
 /// A float: its margin box (x0, y0, x1, y1) and side.
 type Float = (i32, i32, i32, i32, u8);
@@ -52,7 +47,9 @@ type Float = (i32, i32, i32, i32, u8);
 /// The floats placed so far in a block formatting context, in the frame of
 /// the context's root's content box.
 pub(super) struct Floats {
-    r: Arr<Cell<Float>, MAX_FLOATS>,
+    /// As many as the capacity; past that, a float sits where the flow is
+    /// (the compiler refuses more).
+    r: Table<Cell<Float>>,
     n: Cell<usize>,
 }
 
@@ -70,17 +67,18 @@ pub(super) struct Wrap {
 
 #[cfg(not(feature = "panel"))]
 impl Wrap {
-    pub const fn new() -> Wrap {
-        Wrap {
-            node: Cell::new(NONE),
-            at: Cell::new((0, 0, 0)),
-            fl: Floats {
-                r: Arr([const { Cell::new((0, 0, 0, 0, 0)) }; MAX_FLOATS]),
-                n: Cell::new(0),
-            },
-        }
+    /// Take its floats from `b`.
+    pub fn carve(&mut self, b: &mut Block) {
+        b.fill(&mut self.fl.r, C_FLOATS);
     }
 }
+
+/// Bytes a tree's wraps take for each float a context places.
+pub(super) const WRAP_FLOAT: u32 = if cfg!(feature = "panel") {
+    0
+} else {
+    (super::super::document::MAX_WRAPS * size_of::<Cell<Float>>()) as u32
+};
 
 /// A block whose children a flow is laying out: its content box's width
 /// and corner in the frame of the flow's floats, how far down it the flow
@@ -103,8 +101,27 @@ struct Level {
 pub(super) struct FlowState {
     fl: Floats,
     before: Floats,
-    levels: Arr<Cell<Level>, MAX_DEPTH>,
-    pub placed: Arr<Cell<Placed>, MAX_FLEX>,
+    levels: Table<Cell<Level>>,
+    pub placed: Table<Cell<Placed>>,
+}
+
+impl FlowState {
+    /// Bytes its tables take for one of each capacity (`profile::C_*`).
+    pub const EACH: [u32; CAPACITIES] = {
+        let mut e = [0; CAPACITIES];
+        e[C_FLOATS] = 2 * size_of::<Cell<Float>>() as u32;
+        e[C_DEPTH] = size_of::<Cell<Level>>() as u32;
+        e[C_FLEX] = size_of::<Cell<Placed>>() as u32;
+        e
+    };
+
+    /// Take its tables from `b`.
+    pub fn carve(&mut self, b: &mut Block) {
+        b.fill(&mut self.fl.r, C_FLOATS);
+        b.fill(&mut self.before.r, C_FLOATS);
+        b.fill(&mut self.levels, C_DEPTH);
+        b.fill(&mut self.placed, C_FLEX);
+    }
 }
 
 /// What a flow gives: its root's content height, how many children it
@@ -119,7 +136,7 @@ impl Floats {
 
     /// Hold the first `n` of `o`'s.
     fn hold(&self, o: &Floats, n: usize) {
-        for (a, b) in self.r[..n].iter().zip(&o.r.0) {
+        for (a, b) in self.r[..n].iter().zip(o.r.iter()) {
             a.set(b.get());
         }
         self.n.set(n);
@@ -159,7 +176,7 @@ impl Floats {
             if right - left >= ow || (left == l && right == r) {
                 let x = if side == FL_LEFT { left } else { right - ow };
                 let n = self.n.get();
-                if n < MAX_FLOATS {
+                if n < self.r.len() {
                     self.r[n].set((x, y, x + ow, y + oh, side));
                     self.n.set(n + 1);
                 }
@@ -928,10 +945,10 @@ impl Tree {
                 break (h, n);
             }
         };
-        if n > MAX_FLEX {
+        if n > state.placed.len() {
             self.overflowed = true;
         }
-        for k in 0..n.min(MAX_FLEX) {
+        for k in 0..n.min(state.placed.len()) {
             let (id, r) = wk.flowing.placed[k].get();
             let rect = Rect {
                 x: content.x + r.x,

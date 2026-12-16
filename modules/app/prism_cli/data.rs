@@ -18,7 +18,7 @@
 //! the profile's model holds (`model.rs`, Bounds), a non-integer number, a
 //! nested object. The refusal names the key and the bound.
 
-use super::model::{self, Model, ITEM_TEXT, MAX_FIELDS, MAX_ITEMS, VALUE_TEXT};
+use super::model::{self, Model, MAX_FIELDS, VALUE_TEXT};
 
 /// Why data was refused: a message and the key (or the byte offset) it is
 /// about.
@@ -383,9 +383,9 @@ fn list(j: &mut Json, md: &mut Model, k: u32, key: (usize, usize)) -> Result<(),
         return held(md, key, j.i);
     }
     loop {
-        if index >= MAX_ITEMS {
+        if index >= md.max_items() {
             return Err(refuse(
-                b"a list longer than the model holds (MAX_ITEMS)",
+                b"a list longer than the model holds (max_items)",
                 key,
                 j.i,
             ));
@@ -472,9 +472,9 @@ fn record_field(
     let mut d = [0u8; 12];
     let v: &[u8] = if j.peek() == Some(b'"') {
         let (n, _) = j.string(&mut text)?;
-        if n > ITEM_TEXT {
+        if n > md.item_text() {
             return Err(refuse(
-                b"a field longer than the model holds (ITEM_TEXT)",
+                b"a field longer than the model holds (item_text)",
                 key,
                 at,
             ));

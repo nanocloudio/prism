@@ -37,7 +37,7 @@
 
 use super::document::{
     Decor, Grad, Shadow, Stop, CPF_EVENODD, CPF_X_PCT, CPF_Y_PCT, CP_CIRCLE, CP_INSET, CP_PATH,
-    DECOR0, FLOW_REVERSE, FLOW_WRAP, FLOW_WRAP_REVERSE, JC_AROUND, JC_BETWEEN, JC_CENTER, JC_END,
+    FLOW_REVERSE, FLOW_WRAP, FLOW_WRAP_REVERSE, JC_AROUND, JC_BETWEEN, JC_CENTER, JC_END,
     JC_EVENLY, JC_START, JC_STRETCH, KW_SHIFT, MAX_DECORS, MAX_HELD, MAX_LINES, MAX_MONO,
     MAX_SHADOWS, MAX_STOPS, STOP_HINT, WS_BREAK_SPACES, WS_COLLAPSE, WS_NORMAL, WS_NOWRAP,
     WS_PRE_LINE, WS_PRE_WRAP,
@@ -52,7 +52,10 @@ use super::draw::fixed::quot;
 use super::draw::{dev, snap, Arr, DrawList, Op, Rect, Rgba, FX, FX_LAYER, FX_SAVE, SIDE_ALL};
 #[cfg(not(feature = "panel"))]
 use super::draw::{FX_MASK, FX_MASK_LUM};
+use super::profile::{CAPACITIES, C_EFFECTS, C_EXT, C_FLEX, C_FLOATS, C_NODES, C_SPLITS, C_TEXT};
+use super::tables::{Block, Table};
 use core::cell::Cell;
+use core::mem::size_of;
 
 #[path = "block.rs"]
 mod block;
@@ -77,31 +80,16 @@ pub use inline::{Metrics, Text};
 // (`prism_ucd`).
 pub use inline::{linebreak, opportunity, Item, Opportunity};
 
-/// Paint-order entries: every node once, and a second for each of up to
-/// `SPLITS` blocks of text in a block flow with a background or border of
-/// their own, which paint their box and their text apart (`emit_flow`).
-/// The compiler admits no document that may need more (the profile's
-/// `max_splits`); were one to, the rest would paint whole, with the
-/// backgrounds.
-const SPLITS: usize = super::tier::ACTIVE.max_splits;
-const ORDER: usize = MAX_NODES + SPLITS;
 /// A paint-order entry's marks: paint only the node's background and
 /// borders, or only its content (text or image). Unmarked, both.
 const BOX_ONLY: u16 = 0x8000;
 const CONTENT_ONLY: u16 = 0x4000;
 const ID_MASK: u16 = 0x3FFF;
 
-/// Most nodes one tree may hold (the build's tier profile).
-pub const MAX_NODES: usize = super::tier::ACTIVE.max_nodes;
-/// Bytes of text one tree may hold, over all text nodes.
-pub const MAX_TEXT: usize = super::tier::ACTIVE.max_text;
-/// Nodes with edges or limits (`Ext`) one tree may hold.
-pub const MAX_EXT: usize = super::tier::ACTIVE.max_ext;
 pub const NONE: u16 = u16::MAX;
 
-/// An index into the tree's shaped text (`inline::MAX_SHAPED` entries).
+/// An index into the tree's shaped text.
 type Ix = u16;
-const _: () = assert!(inline::MAX_SHAPED <= Ix::MAX as usize);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -437,14 +425,10 @@ impl Ext {
 /// No `Ext`.
 const NO_EXT: u16 = u16::MAX;
 
-/// Most transforms a tree holds (`Tree::transform`).
-const MAX_XFORMS: usize = super::tier::ACTIVE.effect_entries as usize;
-/// Most gradients, `box-shadow` lists and `clip-path` shapes a tree holds
-/// (`Tree::gradient`, `shadow`, `clip_shape`): the profile's, as the
-/// compiler refuses past.
-const MAX_GRADIENTS: usize = MAX_XFORMS;
-const MAX_BOX_SHADOWS: usize = MAX_XFORMS;
-const MAX_CLIP_SHAPES: usize = MAX_XFORMS;
+/// Entry `k` of `t`, counted from 1, or its last where it has fewer.
+fn last_of<T>(t: &Table<T>, k: usize) -> &T {
+    &t[k.min(t.len()).wrapping_sub(1)]
+}
 
 /// A clip that cuts nothing: inside a transformed box (CSS fx).
 const UNCLIPPED: Rect = Rect {
@@ -729,10 +713,6 @@ struct Win {
     across: bool,
 }
 
-/// Flex items resolved at once; a line with more places the rest at their
-/// hypothetical sizes.
-const MAX_FLEX: usize = super::tier::ACTIVE.max_flex;
-
 /// An item of the flex container whose lines are being resolved
 /// (`Tree::flex_lines`), and line `k`, as many as there are items.
 struct FlexItem {
@@ -763,38 +743,77 @@ struct FlexItem {
 /// between them, and may use the memory for something else from then to the
 /// next layout. All integers, each written before it is read, so any bytes
 /// are a `Work`.
+///
+/// In this order in memory, as `Tree` is.
+#[repr(C)]
 pub struct Work {
     /// Each node's sizes as last asked for, and what is asked for and not
     /// known (`sizes.rs`).
     memo: sizes::Memos,
     asked: sizes::Asked,
-    /// The flow being laid out (`block.rs`), and the items of the flex
-    /// container whose lines are.
+    /// The items of the flex container whose lines are being laid out.
+    items: Table<FlexItem>,
+    /// The flow being laid out (`block.rs`).
     flowing: block::FlowState,
-    items: Arr<FlexItem, MAX_FLEX>,
 }
 
+impl Work {
+    /// Bytes its tables take for one of each capacity (`profile::C_*`).
+    pub const EACH: [u32; CAPACITIES] = {
+        let mut e = block::FlowState::EACH;
+        e[C_NODES] = size_of::<sizes::Memo>() as u32;
+        e[C_FLEX] += size_of::<FlexItem>() as u32;
+        e
+    };
+
+    /// Take its tables from `b`.
+    pub fn carve(&mut self, b: &mut Block) {
+        b.fill(&mut self.memo, C_NODES);
+        b.fill(&mut self.items, C_FLEX);
+        self.flowing.carve(b);
+    }
+}
+
+/// In this order in memory: what every pass over it reads is first, within
+/// the reach of an instruction's shortest form.
+#[repr(C)]
 pub struct Tree {
-    nodes: Arr<Node, MAX_NODES>,
+    nodes: Table<Node>,
     len: usize,
-    exts: Arr<Ext, MAX_EXT>,
+    exts: Table<Ext>,
     nexts: usize,
+    text: Table<u8>,
+    text_len: usize,
+    /// After layout: node ids in paint order (`stack_order`), each perhaps
+    /// marked to paint only its box (`BOX_ONLY`) or only its content
+    /// (`CONTENT_ONLY`); `order_len` of them. Every node once, and a second
+    /// entry for each of up to `max_splits` blocks of text in a block flow
+    /// with a background or border of their own, which paint their box and
+    /// their text apart (`emit_flow`). The compiler admits no document that
+    /// may need more; were one to, the rest would paint whole, with the
+    /// backgrounds.
+    order: Table<u16>,
+    order_len: usize,
+    /// The layout viewport (the initial containing block) as last laid out.
+    vp: Rect,
+    /// Every block's text, shaped, and the faces and fonts it uses.
+    shaped: Text,
     wins: Arr<Win, MAX_SCROLLS>,
     nwins: usize,
     /// The gradients the tree's boxes paint, each once.
-    grads: Arr<Gradient, MAX_GRADIENTS>,
+    grads: Table<Gradient>,
     /// The transforms the tree's boxes draw through (`Effect::m` and
     /// `origin`), each once.
-    xforms: Arr<([i32; 10], [Size; 2]), MAX_XFORMS>,
+    xforms: Table<Xform>,
     nxforms: usize,
     /// The document timeline's time it was built at (µs, `DrawList::now`).
     #[cfg(not(feature = "panel"))]
     pub now: i64,
     /// The shadow lists the tree's boxes cast, each once.
-    shadows: Arr<[Shadow; MAX_SHADOWS], MAX_BOX_SHADOWS>,
+    shadows: Table<Shadows>,
     nshadows: usize,
     /// The `clip-path` shapes (`document::CP_*` and lengths), each once.
-    clips: Arr<(u8, [Size; 5]), MAX_CLIP_SHAPES>,
+    clips: Table<ClipShape>,
     nclips: usize,
     ngrads: usize,
     /// The scroll snap records (`snap.rs`), each once.
@@ -805,15 +824,6 @@ pub struct Tree {
     /// The text decoration lines the tree's text draws, each once.
     decors: Arr<Decor, MAX_DECORS>,
     ndecors: usize,
-    text: Arr<u8, MAX_TEXT>,
-    text_len: usize,
-    /// After layout: node ids in paint order (`stack_order`), each perhaps
-    /// marked to paint only its box (`BOX_ONLY`) or only its content
-    /// (`CONTENT_ONLY`); `order_len` of them.
-    order: Arr<u16, ORDER>,
-    order_len: usize,
-    /// Every block's text, shaped, and the faces and fonts it uses.
-    shaped: Text,
     /// Set when an add was refused because the tree, its text or its edges
     /// were full.
     pub overflowed: bool,
@@ -821,10 +831,8 @@ pub struct Tree {
     /// characters outside a paragraph whose bidi levels the compiler
     /// resolved (`inline::rtl_char`). Its block's glyphs are not drawn.
     pub refused: bool,
-    /// The layout viewport (the initial containing block) as last laid out,
-    /// and the root scroller: what it does not do (`NO_X` and the rest),
-    /// its offsets applied and the largest they could be.
-    vp: Rect,
+    /// The root scroller: what it does not do (`NO_X` and the rest), its
+    /// offsets applied (`vp_x`, `vp_y`) and the largest they could be.
     vp_flags: u8,
     /// `html`'s margins, padding and border (fx; top, right, bottom, left;
     /// below, its padding and border alone): the root's place in the
@@ -892,74 +900,42 @@ pub const PAGED: bool = !cfg!(feature = "session");
 /// `Tree::sep` while a layout's first placing looks for clearance.
 const ARMED: u16 = NONE - 1;
 
-impl Default for Tree {
-    fn default() -> Tree {
-        Tree::new()
-    }
-}
+/// A transform (`Effect::m` and `origin`), a box's shadows, and a
+/// `clip-path` shape (`document::CP_*` and lengths), as the tree holds them.
+type Xform = ([i32; 10], [Size; 2]);
+type Shadows = [Shadow; MAX_SHADOWS];
+type ClipShape = (u8, [Size; 5]);
 
 impl Tree {
-    pub const fn new() -> Tree {
-        Tree {
-            nodes: Arr([Node::of(Kind::Column); MAX_NODES]),
-            len: 0,
-            exts: Arr([Ext::NONE; MAX_EXT]),
-            nexts: 0,
-            wins: Arr([Win {
-                node: 0,
-                list: 0,
-                first: 0,
-                total: 0,
-                want_first: 0,
-                want_count: 0,
-                pitch: 0,
-                cols: 1,
-                view: 0,
-                across: false,
-            }; MAX_SCROLLS]),
-            nwins: 0,
-            grads: Arr([Gradient::NONE; MAX_GRADIENTS]),
-            xforms: Arr([([0; 10], [Size::AUTO; 2]); MAX_XFORMS]),
-            nxforms: 0,
-            #[cfg(not(feature = "panel"))]
-            now: 0,
-            shadows: Arr([[super::document::SHADOW0; MAX_SHADOWS]; MAX_BOX_SHADOWS]),
-            nshadows: 0,
-            clips: Arr([(0, [Size::AUTO; 5]); MAX_CLIP_SHAPES]),
-            nclips: 0,
-            ngrads: 0,
-            #[cfg(not(feature = "panel"))]
-            snaps: Arr([SNAP0; snap::MAX_SNAPS]),
-            #[cfg(not(feature = "panel"))]
-            nsnaps: 0,
-            decors: Arr([DECOR0; MAX_DECORS]),
-            ndecors: 0,
-            text: Arr([0; MAX_TEXT]),
-            text_len: 0,
-            order: Arr([0; ORDER]),
-            order_len: 0,
-            shaped: Text::new(),
-            overflowed: false,
-            refused: false,
-            vp: Rect::ZERO,
-            vp_flags: 0,
-            vp_inset: [0; 4],
-            page: [0; 2],
-            page_at: [0; 2],
-            page_cut: [false; 2],
-            vp_x: 0,
-            vp_y: 0,
-            vp_max_x: 0,
-            vp_max_y: 0,
-            sep: [const { Cell::new(NONE) }; super::document::MAX_SEPS],
-            #[cfg(not(feature = "panel"))]
-            wraps: [const { block::Wrap::new() }; super::document::MAX_WRAPS],
-            bidi: inline::Bidi::new(),
-            page_y: 0,
-            band: [0; 2],
-            page_fill: NONE,
-            page_mono: [NONE; MAX_MONO],
-            mono: [NONE; MAX_MONO],
+    /// Bytes its tables take for one of each capacity (`profile::C_*`).
+    pub const EACH: [u32; CAPACITIES] = {
+        let mut e = Text::EACH;
+        e[C_NODES] = (size_of::<Node>() + size_of::<u16>()) as u32;
+        e[C_SPLITS] = size_of::<u16>() as u32;
+        e[C_EXT] = size_of::<Ext>() as u32;
+        e[C_TEXT] = 1;
+        e[C_EFFECTS] = (size_of::<Gradient>()
+            + size_of::<Xform>()
+            + size_of::<Shadows>()
+            + size_of::<ClipShape>()) as u32;
+        e[C_FLOATS] = block::WRAP_FLOAT;
+        e
+    };
+
+    /// Take its tables from `b`.
+    pub fn carve(&mut self, b: &mut Block) {
+        b.fill(&mut self.nodes, C_NODES);
+        b.fill(&mut self.exts, C_EXT);
+        b.fill(&mut self.grads, C_EFFECTS);
+        b.fill(&mut self.xforms, C_EFFECTS);
+        b.fill(&mut self.shadows, C_EFFECTS);
+        b.fill(&mut self.clips, C_EFFECTS);
+        b.take(&mut self.order, b.held(C_NODES) + b.held(C_SPLITS));
+        b.fill(&mut self.text, C_TEXT);
+        self.shaped.carve(b);
+        #[cfg(not(feature = "panel"))]
+        for w in &mut self.wraps {
+            w.carve(b);
         }
     }
 
@@ -1487,9 +1463,14 @@ impl Tree {
     /// one copy rather than one per caller.
     #[inline(never)]
     fn ext_of(&self, i: usize) -> &Ext {
-        match self.nodes.get(i).map(|n| n.ext) {
-            Some(e) if e != NO_EXT => &self.exts[e as usize],
-            _ => &Ext::NONE,
+        // `NO_EXT` is past every entry.
+        match self
+            .nodes
+            .get(i)
+            .and_then(|n| self.exts.get(n.ext as usize))
+        {
+            Some(x) => x,
+            None => &Ext::NONE,
         }
     }
 
@@ -1503,7 +1484,7 @@ impl Tree {
         if let Some(k) = self.xforms[..self.nxforms].iter().position(|h| *h == t) {
             return k as u8 + 1;
         }
-        if self.nxforms >= MAX_XFORMS {
+        if self.nxforms >= self.xforms.len() {
             self.overflowed = true;
             return 0;
         }
@@ -1519,7 +1500,7 @@ impl Tree {
         if let Some(k) = self.shadows[..self.nshadows].iter().position(|h| *h == l) {
             return k as u8 + 1;
         }
-        if self.nshadows >= MAX_BOX_SHADOWS {
+        if self.nshadows >= self.shadows.len() {
             self.overflowed = true;
             return 0;
         }
@@ -1535,7 +1516,7 @@ impl Tree {
         if let Some(k) = self.clips[..self.nclips].iter().position(|h| *h == c) {
             return k as u8 + 1;
         }
-        if self.nclips >= MAX_CLIP_SHAPES {
+        if self.nclips >= self.clips.len() {
             self.overflowed = true;
             return 0;
         }
@@ -1550,7 +1531,7 @@ impl Tree {
     /// rounded rectangle.
     fn clip_op(&self, i: usize, k: i32) -> Op {
         let x = self.ext_of(i);
-        let (kind, v) = self.clips[(x.cp as usize).max(1).min(MAX_CLIP_SHAPES) - 1];
+        let (kind, v) = *last_of(&self.clips, x.cp as usize);
         if kind & 15 != CP_PATH {
             let (rect, rx, ry) = self.clip_path(i, k);
             return Op::ClipShape { rect, rx, ry };
@@ -1581,7 +1562,7 @@ impl Tree {
     #[cfg(not(feature = "panel"))]
     fn paint_mask(&self, list: &mut DrawList, i: usize, x: &Ext, clip: Rect, k: i32) {
         let n = &self.nodes[i];
-        let g = &self.grads[(x.mask as usize - 1).min(MAX_GRADIENTS - 1)];
+        let g = last_of(&self.grads, x.mask as usize);
         let area = clip.intersect(self.vp.scaled(k).snapped());
         let lum = g.geo.kind & GK_LUMINANCE != 0;
         list.push(Op::Begin {
@@ -1629,7 +1610,7 @@ impl Tree {
     /// cuts to and its corners' radii across and down (`Op::ClipShape`).
     fn clip_path(&self, i: usize, k: i32) -> (Rect, i32, i32) {
         let x = self.ext_of(i);
-        let (kind, v) = self.clips[(x.cp as usize).max(1).min(MAX_CLIP_SHAPES) - 1];
+        let (kind, v) = *last_of(&self.clips, x.cp as usize);
         let b = self.clip_box(i, kind);
         let kind = kind & 15;
         let at = |s: Size, basis: i32| s.of(basis).unwrap_or(basis / 2);
@@ -1679,7 +1660,7 @@ impl Tree {
     /// percentages of its border box resolved.
     fn device_matrix(&self, i: usize, k: i32) -> [i32; 6] {
         let x = self.ext_of(i);
-        let (m, origin) = self.xforms[(x.xf as usize).max(1).min(MAX_XFORMS) - 1];
+        let (m, origin) = *last_of(&self.xforms, x.xf as usize);
         let r = self.nodes[i].rect;
         let (w, h) = (r.w as i64, r.h as i64);
         let share = |a: i32, b: i32| (a as i64 * w + b as i64 * h) >> 16;
@@ -1718,7 +1699,7 @@ impl Tree {
         let b = n.rect.scaled(k).snapped();
         let px = |v: i32| (snap(dev(v, k)) / FX).max(0).min(255) as u8;
         let radii = x.radius.map(px);
-        let l = &self.shadows[(x.sh as usize).max(1).min(MAX_BOX_SHADOWS) - 1];
+        let l = last_of(&self.shadows, x.sh as usize);
         let opaque =
             n.bg.3 == 255 && (0..4).all(|s| x.border[s] == 0 || x.border_color[s].3 == 255);
         let bands = if opaque {
@@ -1849,7 +1830,7 @@ impl Tree {
         if let Some(k) = self.grads[..self.ngrads].iter().position(|h| *h == g) {
             return k as u8 + 1;
         }
-        if self.ngrads >= MAX_GRADIENTS {
+        if self.ngrads >= self.grads.len() {
             self.overflowed = true;
             return 0;
         }
@@ -1883,7 +1864,7 @@ impl Tree {
         if id as usize >= self.len || e.is_none() {
             return;
         }
-        if self.nexts >= MAX_EXT {
+        if self.nexts >= self.exts.len() {
             self.overflowed = true;
             return;
         }
@@ -1897,7 +1878,7 @@ impl Tree {
     /// children added to `NONE` after that become further roots, which are
     /// never laid out, so a truncated tree loses whole subtrees.
     pub fn add(&mut self, parent: u16, node: Node) -> u16 {
-        if self.len >= MAX_NODES || (parent == NONE && self.len > 0) {
+        if self.len >= self.nodes.len() || (parent == NONE && self.len > 0) {
             self.overflowed = true;
             return NONE;
         }
@@ -1912,14 +1893,13 @@ impl Tree {
         self.nodes[self.len] = node;
         self.len += 1;
         if parent != NONE {
-            let p = parent as usize;
-            if self.nodes[p].first == NONE {
-                self.nodes[p].first = id;
+            let p = &mut self.nodes[parent as usize];
+            let before = core::mem::replace(&mut p.last, id);
+            if before == NONE {
+                p.first = id;
             } else {
-                let l = self.nodes[p].last as usize;
-                self.nodes[l].next = id;
+                self.nodes[before as usize].next = id;
             }
-            self.nodes[p].last = id;
         }
         id
     }
@@ -2016,7 +1996,7 @@ impl Tree {
             return NONE;
         }
         let start = self.text_len;
-        let mut len = s.len().min(MAX_TEXT - start);
+        let mut len = s.len().min(self.text.len() - start);
         // Never split a character.
         while len < s.len() && len > 0 && s[len] & 0xC0 == 0x80 {
             len -= 1;
@@ -2169,25 +2149,29 @@ impl Tree {
             ox.max(0)
         };
         self.vp_y = oy.max(0);
-        self.nodes[0].rect = Rect {
+        let root = &mut self.nodes[0];
+        root.rect = Rect {
             x: bounds.x + m[3] + left - self.vp_x,
             y: bounds.y + top - self.vp_y - if PAGED { self.page_y } else { 0 },
             w,
             h,
         };
-        self.nodes[0].clip_rect = self.vp;
+        let Rect { x, y, w, h } = self.vp;
+        root.clip_rect = Rect { x, y, w, h };
         for i in 0..self.len {
-            if self.nodes[i].hidden {
+            let n = &self.nodes[i];
+            let ext = n.ext;
+            if n.hidden {
                 self.hide_children(i);
                 continue;
             }
             if i > 0 {
-                match self.nodes[i].position {
+                match n.position {
                     Position::Relative => self.offset_relative(i),
                     Position::Sticky => self.stick(i),
                     _ => {}
                 }
-                if self.nodes[i].ext != NO_EXT {
+                if ext != NO_EXT {
                     self.translate_and_clip(i);
                 }
             }
@@ -2203,13 +2187,15 @@ impl Tree {
                 self.mirror(i);
             }
             self.place_absolute(wk, i);
-            if self.nodes[i].scroll_key != 0 {
+            let n = &mut self.nodes[i];
+            let win = n.win;
+            if n.scroll_key != 0 {
                 // The flow's extent, until `scroll_ends` makes it the
                 // largest offset.
-                self.nodes[i].scroll_max = extent;
+                n.scroll_max = extent;
                 self.scroll_children(i, s);
             }
-            if self.nodes[i].win != NO_WINDOW {
+            if win != NO_WINDOW {
                 self.want_window(i);
             }
         }
@@ -2456,7 +2442,7 @@ impl Tree {
     /// Whether node `i` floats (in a block: the compiler sets it nowhere
     /// else).
     pub(super) fn floats(&self, i: usize) -> bool {
-        self.nodes[i].ext != NO_EXT && self.exts[self.nodes[i].ext as usize].float != 0
+        self.ext_of(i).float != 0
     }
 
     /// Shift a relatively positioned node from where the flow put it:
@@ -2503,11 +2489,11 @@ impl Tree {
     /// it: each side's offset from its border box's top or left edge, an
     /// `auto` side that edge.
     fn translate_and_clip(&mut self, i: usize) {
-        let x = self.exts[self.nodes[i].ext as usize];
-        let mut r = self.nodes[i].rect;
+        let n = &mut self.nodes[i];
+        let x = &self.exts[n.ext as usize];
+        let r = &mut n.rect;
         r.x += x.translate[0].of(r.w).unwrap_or(0);
         r.y += x.translate[1].of(r.h).unwrap_or(0);
-        self.nodes[i].rect = r;
         if x.clip & super::document::CLIP_ON != 0 {
             let side = |k: usize, auto: i32| {
                 if x.clip & (1 << k) != 0 {
@@ -2523,7 +2509,6 @@ impl Tree {
                 w: (rt - l).max(0),
                 h: (b - t).max(0),
             };
-            let n = &mut self.nodes[i];
             n.clip_rect = n.clip_rect.intersect(c);
         }
     }
@@ -2782,7 +2767,7 @@ impl Tree {
         if matches!(n.position, Position::Fixed | Position::Sticky) || self.group(i) {
             return true;
         }
-        if n.ext == NO_EXT || !self.exts[n.ext as usize].z_set {
+        if !self.ext_of(i).z_set {
             return false;
         }
         let p = self.nodes[n.parent as usize].kind;
@@ -2828,7 +2813,7 @@ impl Tree {
     fn stack_order(&mut self) {
         self.order_len = 0;
         // How many blocks of text may still be painted in two parts.
-        let mut spare = ORDER - self.len;
+        let mut spare = self.order.len() - self.len;
         let mut at = self.open(0);
         loop {
             at = match at {
@@ -2846,7 +2831,7 @@ impl Tree {
 
     /// Append `v` to the paint order, while there is room.
     fn emit(&mut self, v: usize) {
-        if self.order_len < ORDER {
+        if self.order_len < self.order.len() {
             self.order[self.order_len] = v as u16;
             self.order_len += 1;
         }
@@ -3195,22 +3180,23 @@ impl Tree {
     /// sizes (their own size when fixed, else their content's; clamped to
     /// their fixed limits; with margins).
     fn content_of(&self, i: usize) -> (i32, i32) {
-        let kind = self.nodes[i].kind;
-        let gap = self.nodes[i].gap.max(0) as i64;
+        let n = &self.nodes[i];
+        let kind = n.kind;
+        let gap = n.gap.max(0) as i64;
         let vert = matches!(kind, Kind::Column | Kind::Block);
         let (mut main, mut cross, mut count) = (0i64, 0i64, 0i64);
         // A block's floats side by side since the last line they could
         // not be beside.
         let mut run = 0i64;
-        let mut c = self.nodes[i].first;
+        let mut c = n.first;
         while c != NONE {
             let ci = c as usize;
-            c = self.nodes[ci].next;
-            let float = !self.nodes[ci].hidden && self.floats(ci);
+            let ch = &self.nodes[ci];
+            c = ch.next;
+            let float = !ch.hidden && self.floats(ci);
             if !self.in_flow(ci) && !float {
                 continue;
             }
-            let ch = self.nodes[ci];
             let x = self.ext_of(ci);
             // An image in a block: its size with no width to fill.
             let (nat_w, nat_h) = if ch.kind == Kind::Image && kind == Kind::Block && ch.nat_w > 0 {
@@ -3418,21 +3404,23 @@ impl Tree {
         #[cfg(feature = "panel")]
         let ox = ox.max(0);
         let oy = oy.max(0);
-        self.nodes[i].scroll = oy;
-        self.nodes[i].scroll_x = ox;
+        let own = &mut self.nodes[i];
+        own.scroll = oy;
+        own.scroll_x = ox;
         if ox == 0 && oy == 0 {
             return;
         }
         let mut c = n.first;
         while c != NONE {
             let ci = c as usize;
-            c = self.nodes[ci].next;
-            let p = self.nodes[ci].position;
+            let ch = &mut self.nodes[ci];
+            c = ch.next;
+            let p = ch.position;
             if p == Position::Fixed || (p == Position::Absolute && n.position == Position::Static) {
                 continue;
             }
-            self.nodes[ci].rect.x -= ox;
-            self.nodes[ci].rect.y -= oy;
+            ch.rect.x -= ox;
+            ch.rect.y -= oy;
         }
     }
 
@@ -3479,8 +3467,9 @@ impl Tree {
     fn hide_children(&mut self, i: usize) {
         let mut c = self.nodes[i].first;
         while c != NONE {
-            self.nodes[c as usize].hidden = true;
-            c = self.nodes[c as usize].next;
+            let n = &mut self.nodes[c as usize];
+            n.hidden = true;
+            c = n.next;
         }
     }
 
@@ -3496,8 +3485,9 @@ impl Tree {
     }
 
     fn set_child(&mut self, c: usize, rect: Rect, clip: Rect) {
-        self.nodes[c].rect = rect;
-        self.nodes[c].clip_rect = clip;
+        let n = &mut self.nodes[c];
+        n.rect = rect;
+        n.clip_rect = clip;
     }
 
     /// Resolve the flex lines of row or column `i` with content box
@@ -3510,7 +3500,7 @@ impl Tree {
     /// their sum across.
     fn flex_lines(&self, wk: &Work, i: usize, content: Rect, cross_def: bool) -> (usize, i64) {
         let items = &wk.items;
-        let parent = self.nodes[i];
+        let parent = &self.nodes[i];
         let vert = parent.kind == Kind::Column;
         let main = if vert { content.h } else { content.w };
         // A column's main size is its height: a percentage of it means
@@ -3531,11 +3521,11 @@ impl Tree {
         let mut c = parent.first;
         while c != NONE {
             let ci = c as usize;
-            c = self.nodes[ci].next;
-            if !self.in_flow(ci) || n >= MAX_FLEX {
+            let ch = &self.nodes[ci];
+            c = ch.next;
+            if !self.in_flow(ci) || n >= wk.items.len() {
                 continue;
             }
-            let ch = self.nodes[ci];
             let x = self.ext_of(ci);
             let mut nat = ch.nat_w;
             if !vert && ch.kind == Kind::Image {
@@ -4427,7 +4417,7 @@ impl Tree {
             // joins on the diagonals.
             let rings = x.radius != [0; 4] || (x.border != [0; 4] && !one_colour);
             let inset = x.sh != 0 && {
-                let l = &self.shadows[(x.sh as usize).max(1).min(MAX_BOX_SHADOWS) - 1];
+                let l = last_of(&self.shadows, x.sh as usize);
                 l.iter().any(|h| h.inset)
             };
             if rings && x.grad == 0 {
@@ -4449,7 +4439,7 @@ impl Tree {
                 // An opaque gradient hides the colour under it (which a
                 // transformed box would show at its edges).
                 let hidden = x.grad != 0 && {
-                    let g = &self.grads[(x.grad as usize - 1).min(MAX_GRADIENTS - 1)];
+                    let g = last_of(&self.grads, x.grad as usize);
                     super::draw::fixed::at(&g.stops, ..(g.n as usize).min(MAX_STOPS))
                         .iter()
                         .all(|s| s.at.kind & STOP_HINT != 0 || s.c[3] == 255)
@@ -4458,7 +4448,7 @@ impl Tree {
                 // cuts the colour too.
                 #[cfg(not(feature = "panel"))]
                 let layer = (x.grad != 0)
-                    .then(|| self.grads[(x.grad as usize - 1).min(MAX_GRADIENTS - 1)])
+                    .then(|| *last_of(&self.grads, x.grad as usize))
                     .filter(|g| g.geo.kind & 3 == GK_IMAGE);
                 #[cfg(not(feature = "panel"))]
                 let cut = layer.map_or(0, |g| g.geo.a >> BG_CLIP & 3);
@@ -4471,7 +4461,7 @@ impl Tree {
                     }
                 }
                 if x.grad != 0 {
-                    let g = &self.grads[(x.grad as usize - 1).min(MAX_GRADIENTS - 1)];
+                    let g = last_of(&self.grads, x.grad as usize);
                     let area = clip.intersect(self.vp.scaled(k).snapped());
                     #[cfg(not(feature = "panel"))]
                     if let Some(g) = layer {

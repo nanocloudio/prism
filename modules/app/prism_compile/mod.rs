@@ -197,6 +197,15 @@ mod params_def {
                 core::ptr::copy_nonoverlapping(d, s.d.ops.as_mut_ptr(), n);
                 s.d.ops_len = n;
             };
+        // What the session the image is for holds of its capacities, where
+        // its graph states them: `<name>=<figure>`, comma-separated.
+        18, capacities, str_chunked, 0, max super::driver::MAX_CAPACITIES_PARAM
+            => |s, d, len| {
+                let at = s.d.capacities_len;
+                let n = len.min(super::driver::MAX_CAPACITIES_PARAM - at);
+                core::ptr::copy_nonoverlapping(d, s.d.capacities.as_mut_ptr().add(at), n);
+                s.d.capacities_len = at + n;
+            };
         // `paged`: lay the document out in pages (`pages.rs`): `WxH+M` px,
         // or `letter`; empty for a screen.
         17, paged, str, 0

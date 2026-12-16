@@ -907,6 +907,8 @@ pub struct C {
     /// The tier profile the image is compiled for (`profile.rs`): the
     /// session capacities it must fit.
     pub profile: Profile,
+    /// The graph states what the session holds (`set_capacities`).
+    stated: bool,
     /// The capabilities the document needs (`profile::CAP_*`), recorded in
     /// the image (`H_NEEDS`).
     pub needs: u32,
@@ -1212,6 +1214,7 @@ impl C {
         self.body_bg = None;
         self.body_bg_cond = false;
         self.profile = profile::INTERACTIVE;
+        self.stated = false;
         self.needs = 0;
         self.ops = vd::OPS_ALL;
         self.layer_depth = 0;
@@ -1235,6 +1238,32 @@ impl C {
         match profile::by_name(v) {
             Some(p) => self.profile = p,
             None => self.error(u32::MAX, msg!(b"`profile` is `panel` or `interactive`")),
+        }
+    }
+
+    /// The `capacities` param: what the session the image is for holds of
+    /// each capacity its graph states (`<name>=<figure>`, comma-separated,
+    /// as the session's params are named), at most the profile's.
+    pub fn set_capacities(&mut self, v: &[u8]) {
+        for w in v.split(|&c| c == b',').map(<[u8]>::trim_ascii) {
+            if w.is_empty() {
+                continue;
+            }
+            let n = w.iter().position(|&c| c == b'=').unwrap_or(w.len());
+            let name = fixed::at(w, ..n);
+            let figure = int(fixed::at(w, (n + 1).min(w.len())..));
+            let k = (0..profile::CAPACITIES).find(|&k| profile::capacity_name(k) == name);
+            let set = match (k, figure) {
+                (Some(k), Some(v)) if v >= 0 => profile::state(&mut self.profile, k, v as u32),
+                _ => false,
+            };
+            if !set {
+                self.err(u32::MAX);
+                self.dw(b"`capacities` gives `");
+                self.dw(w);
+                self.dw(b"`: not a capacity and a figure its profile holds\n");
+            }
+            self.stated = true;
         }
     }
 
@@ -1301,10 +1330,14 @@ impl C {
         self.dm(what);
         self.dw(b" (");
         self.dnum(need);
-        self.dw(b"); the `");
-        let name = profile::name(&self.profile);
-        self.dw(name);
-        self.dm(msg!(b"` profile holds "));
+        if self.stated {
+            self.dw(b"); the session holds ");
+        } else {
+            self.dw(b"); the `");
+            let name = profile::name(&self.profile);
+            self.dw(name);
+            self.dm(msg!(b"` profile holds "));
+        }
         self.dnum(cap.min(u32::MAX as usize) as u32);
         self.dw(b"\n");
     }
@@ -12402,6 +12435,26 @@ impl C {
         }
         caps[C_MEDIA] = self.nmedia as u32;
         caps[C_DOC_BYTES] = total as u32;
+        // What nothing above refuses with a place of its own.
+        if self.stated {
+            let held = profile::capacities(&self.profile);
+            for (k, &v) in caps.iter().enumerate() {
+                let most = *fixed::at(&held, k);
+                if v > most {
+                    self.err(at);
+                    self.dw(b"the document needs `");
+                    self.dw(profile::capacity_name(k));
+                    self.dw(b"` ");
+                    self.dnum(v);
+                    self.dw(b"; the session holds ");
+                    self.dnum(most);
+                    self.dw(b"\n");
+                }
+            }
+            if self.errors > 0 {
+                return 0;
+            }
+        }
         let h = &mut self.out[..HEADER];
         h.fill(0);
         fixed::put(h, 0, &MAGIC);

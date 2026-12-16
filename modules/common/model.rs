@@ -139,44 +139,45 @@ pub const VIDEO_H: u32 = key(b"video.h");
 pub mod fixed;
 #[path = "profile.rs"]
 pub mod profile;
+#[path = "tables.rs"]
+pub mod tables;
 #[path = "tier.rs"]
 pub mod tier;
 use fixed::Arr;
+use profile::{CAPACITIES, C_ITEMS, C_ITEM_TEXT};
+use tables::{Block, Table};
 
 pub const MAX_VALUES: usize = 32;
 pub const VALUE_TEXT: usize = 64;
 pub const MAX_LISTS: usize = 4;
-pub const MAX_ITEMS: usize = tier::ACTIVE.max_items;
 pub const MAX_FIELDS: usize = 2;
-pub const ITEM_TEXT: usize = tier::ACTIVE.item_text;
+/// Most records of a list an application sends at a time (a longer list
+/// goes as a window of it): what a session of its build's profile holds.
+pub const MAX_ITEMS: usize = tier::ACTIVE.max_items;
+/// Most bytes of text one item's field is sent as.
+pub const ITEM_TEXT: usize = 64;
 
 /// Largest payload any message needs.
 pub const MAX_PAYLOAD: usize = 4 + 2 + 1 + ITEM_TEXT;
 
-/// Text of at most `N` bytes: a value's (`VALUE_TEXT`) or an item
-/// field's (`ITEM_TEXT`).
-#[derive(Clone, Copy)]
-struct Text<const N: usize> {
-    len: u8,
-    bytes: Arr<u8, N>,
+// Text, a value's or an item field's: its length, then as many bytes of it
+// as its place holds.
+
+fn set_text(t: &mut [u8], b: &[u8]) {
+    let Some((len, bytes)) = t.split_first_mut() else {
+        return;
+    };
+    let n = utf8_prefix(b, bytes.len());
+    for (d, &c) in bytes.iter_mut().zip(b).take(n) {
+        *d = c;
+    }
+    *len = n as u8;
 }
 
-impl<const N: usize> Text<N> {
-    const EMPTY: Text<N> = Text {
-        len: 0,
-        bytes: Arr([0; N]),
-    };
-
-    fn set(&mut self, b: &[u8]) {
-        let n = utf8_prefix(b, N);
-        for (d, &c) in self.bytes.iter_mut().zip(b).take(n) {
-            *d = c;
-        }
-        self.len = n as u8;
-    }
-
-    fn get(&self) -> &[u8] {
-        &self.bytes[..self.len as usize]
+fn text(t: &[u8]) -> &[u8] {
+    match t.split_first() {
+        Some((&n, bytes)) => fixed::at(bytes, ..n as usize),
+        None => &[],
     }
 }
 
@@ -202,7 +203,7 @@ pub struct Model {
     /// Which of a value's int and text have been set.
     kinds: Arr<u8, MAX_VALUES>,
     ints: Arr<i32, MAX_VALUES>,
-    texts: Arr<Text<VALUE_TEXT>, MAX_VALUES>,
+    texts: Arr<[u8; 1 + VALUE_TEXT], MAX_VALUES>,
     values: usize,
     list_keys: Arr<u32, MAX_LISTS>,
     counts: Arr<u16, MAX_LISTS>,
@@ -210,7 +211,10 @@ pub struct Model {
     /// the index of its first held record.
     totals: Arr<u32, MAX_LISTS>,
     firsts: Arr<u32, MAX_LISTS>,
-    items: Arr<Arr<Arr<Text<ITEM_TEXT>, MAX_FIELDS>, MAX_ITEMS>, MAX_LISTS>,
+    /// Each list's items in turn, `MAX_FIELDS` texts of `text` bytes each.
+    items: Table<u8>,
+    max_items: usize,
+    text: usize,
     lists: usize,
     /// Bumped by every commit.
     pub generation: u32,
@@ -229,29 +233,35 @@ pub enum Applied {
     Ignored,
 }
 
-impl Default for Model {
-    fn default() -> Model {
-        Model::new()
-    }
-}
-
 impl Model {
-    pub const fn new() -> Model {
-        Model {
-            keys: Arr([0; MAX_VALUES]),
-            kinds: Arr([0; MAX_VALUES]),
-            ints: Arr([0; MAX_VALUES]),
-            texts: Arr([Text::EMPTY; MAX_VALUES]),
-            values: 0,
-            list_keys: Arr([0; MAX_LISTS]),
-            counts: Arr([0; MAX_LISTS]),
-            totals: Arr([0; MAX_LISTS]),
-            firsts: Arr([0; MAX_LISTS]),
-            items: Arr([Arr([Arr([Text::EMPTY; MAX_FIELDS]); MAX_ITEMS]); MAX_LISTS]),
-            lists: 0,
-            generation: 0,
-            overflowed: false,
-        }
+    /// Bytes of the items of every list, for what `holds` says.
+    pub const fn item_bytes(holds: &[u32; CAPACITIES]) -> usize {
+        (MAX_LISTS * MAX_FIELDS * (1 + holds[C_ITEM_TEXT] as usize))
+            .saturating_mul(holds[C_ITEMS] as usize)
+    }
+
+    /// Take its tables from `b`.
+    pub fn carve(&mut self, b: &mut Block) {
+        self.max_items = b.held(C_ITEMS);
+        self.text = b.held(C_ITEM_TEXT);
+        b.take(&mut self.items, Self::item_bytes(b.holds));
+    }
+
+    /// Bytes an item's field holds.
+    pub fn item_text(&self) -> usize {
+        self.text
+    }
+
+    /// Most items a list holds.
+    pub fn max_items(&self) -> usize {
+        self.max_items
+    }
+
+    /// Where field `field` of item `index` of list `l` is in `items`.
+    fn field(&self, l: usize, index: usize, field: usize) -> core::ops::Range<usize> {
+        let size = 1 + self.text;
+        let at = ((l * self.max_items + index) * MAX_FIELDS + field) * size;
+        at..at + size
     }
 
     pub fn clear(&mut self) {
@@ -277,7 +287,7 @@ impl Model {
         self.keys[i] = k;
         self.kinds[i] = 0;
         self.ints[i] = 0;
-        self.texts[i] = Text::EMPTY;
+        self.texts[i][0] = 0;
         Some(i)
     }
 
@@ -308,7 +318,7 @@ impl Model {
 
     pub fn text(&self, k: u32) -> &[u8] {
         match self.value(k) {
-            Some(i) => self.texts[i].get(),
+            Some(i) => text(&self.texts[i]),
             None => &[],
         }
     }
@@ -341,7 +351,7 @@ impl Model {
                 let first = self.firsts[l] as usize;
                 match index.checked_sub(first) {
                     Some(slot) if slot < self.counts[l] as usize => {
-                        self.items[l][slot][field].get()
+                        text(&self.items[self.field(l, slot, field)])
                     }
                     _ => &[],
                 }
@@ -373,28 +383,30 @@ impl Model {
 
     pub fn set_text(&mut self, k: u32, b: &[u8]) {
         if let Some(i) = self.value_mut(k) {
-            self.texts[i].set(b);
+            set_text(&mut self.texts[i], b);
             self.kinds[i] |= HAS_TEXT;
         }
     }
 
     pub fn set_count(&mut self, k: u32, n: usize) {
         if let Some(l) = self.list_mut(k) {
-            if n > MAX_ITEMS {
+            if n > self.max_items {
                 self.overflowed = true;
             }
-            let n = n.min(MAX_ITEMS);
+            let n = n.min(self.max_items);
             // Those a longer list gains are empty.
-            let held = (self.counts[l] as usize).min(n);
-            for item in &mut self.items[l][held..n] {
-                *item = Arr([Text::EMPTY; MAX_FIELDS]);
+            for i in self.counts[l] as usize..n {
+                for f in 0..MAX_FIELDS {
+                    let at = self.field(l, i, f).start;
+                    self.items[at] = 0;
+                }
             }
             self.counts[l] = n as u16;
         }
     }
 
     pub fn set_item(&mut self, k: u32, index: usize, field: usize, b: &[u8]) {
-        if index >= MAX_ITEMS || field >= MAX_FIELDS {
+        if index >= self.max_items || field >= MAX_FIELDS {
             self.overflowed = true;
             return;
         }
@@ -402,7 +414,8 @@ impl Model {
             if index >= self.counts[l] as usize {
                 self.set_count(k, index + 1);
             }
-            self.items[l][index][field].set(b);
+            let at = self.field(l, index, field);
+            set_text(&mut self.items[at], b);
         }
     }
 
@@ -587,7 +600,7 @@ impl Snapshot {
                         return Some(encode_int(out, k, md.ints[i]));
                     }
                     if j == 1 && md.kinds[i] & HAS_TEXT != 0 {
-                        return Some(encode_text(out, k, md.texts[i].get()));
+                        return Some(encode_text(out, k, text(&md.texts[i])));
                     }
                 }
                 // Lists: list i's total and window when it is held as a
@@ -633,7 +646,7 @@ impl Snapshot {
                         self.k = 0;
                         self.j += 1;
                     }
-                    let text = md.items[l][j][k].get();
+                    let text = text(&md.items[md.field(l, j, k)]);
                     if !text.is_empty() {
                         return Some(encode_item(out, md.list_keys[l], j, k, text));
                     }

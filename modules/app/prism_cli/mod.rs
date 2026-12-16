@@ -64,7 +64,7 @@ pub mod model;
 #[path = "png.rs"]
 mod png;
 // The tier profile, from the model contract that mounts it.
-use model::{profile, tier};
+use model::{profile, tables, tier};
 #[path = "../../common/render.rs"]
 pub mod render;
 #[path = "../../common/shape.rs"]
@@ -309,7 +309,19 @@ struct Cli {
     events_buf: [u8; events::EVENTS_BYTES],
     cmd: [u8; events::COMMANDS_BYTES],
     obuf: [u8; HDR + BAND_BYTES],
+    /// What the tables of the above are carved from.
+    held: tables::Held<HELD>,
 }
+
+const HELD: usize = tables::bytes(
+    &[
+        Tree::EACH,
+        layout::Work::EACH,
+        DrawList::EACH,
+        images::Images::EACH,
+    ],
+    images::Images::pixel_bytes(&tables::HOLDS) + model::Model::item_bytes(&tables::HOLDS),
+);
 
 const STATE_SIZE: usize = core::mem::size_of::<Cli>();
 fluxor_rt::module_facts! { state: Cli, arena: ARENA_BYTES }
@@ -941,9 +953,11 @@ unsafe fn load(s: &mut Cli) -> Result<bool, ()> {
         return Err(());
     }
     if s.model_len > 0 {
-        let mut probe = model::Model::new();
+        // Read once to refuse it; each record reads it again.
         let src = &s.model_buf[..s.model_len];
-        if let Err(e) = data::apply_json(src, &mut probe) {
+        let read = data::apply_json(src, &mut s.model);
+        s.model.clear();
+        if let Err(e) = read {
             refusal(s, b"--model", e, false);
             return Err(());
         }
@@ -1872,6 +1886,15 @@ pub unsafe extern "C" fn module_new(
         }
         ptr::write_bytes(state, 0, STATE_SIZE);
         let s = &mut *(state as *mut Cli);
+        let mut b = s.held.block();
+        s.tree.carve(&mut b);
+        s.work.carve(&mut b);
+        s.list.carve(&mut b);
+        s.model.carve(&mut b);
+        s.images.carve(&mut b);
+        if !b.whole() {
+            return -4;
+        }
         s.syscalls = syscalls as *const SyscallTable;
         let sys = &*s.syscalls;
         s.doc_in = in_chan;

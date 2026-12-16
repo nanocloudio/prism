@@ -44,7 +44,7 @@ pub mod layout;
 #[path = "../../common/model.rs"]
 pub mod model;
 // The tier profile, from the model contract that mounts it.
-use model::{profile, tier};
+use model::{profile, tables, tier};
 #[path = "../../common/shape.rs"]
 pub mod shape;
 #[path = "../../common/text_out.rs"]
@@ -285,7 +285,14 @@ struct Probe {
     tree: Tree,
     work: layout::Work,
     buf: [u8; OUT_BYTES],
+    /// What the tables of the above are carved from.
+    held: tables::Held<HELD>,
 }
+
+const HELD: usize = tables::bytes(
+    &[Tree::EACH, layout::Work::EACH],
+    model::Model::item_bytes(&tables::HOLDS),
+);
 
 const STATE_SIZE: usize = core::mem::size_of::<Probe>();
 fluxor_rt::module_facts! { state: Probe, arena: ARENA_BYTES }
@@ -591,6 +598,13 @@ pub unsafe extern "C" fn module_new(
         }
         ptr::write_bytes(state, 0, STATE_SIZE);
         let s = &mut *(state as *mut Probe);
+        let mut b = s.held.block();
+        s.tree.carve(&mut b);
+        s.work.carve(&mut b);
+        s.model.carve(&mut b);
+        if !b.whole() {
+            return -4;
+        }
         s.syscalls = syscalls as *const SyscallTable;
         s.out = out_chan;
         if !params.is_null() && params_len >= 4 && *params == 0xFE && *params.add(1) == 0x01 {

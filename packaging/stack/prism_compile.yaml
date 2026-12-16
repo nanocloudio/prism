@@ -37,6 +37,14 @@ params:
   profile:
     type: string
     default: interactive
+  # What the session that will run it holds, where its graph states it:
+  # `<name>=<figure>`, comma-separated, as the session's params are named
+  # (`max_nodes=76,doc_bytes=3868`). A graph states each figure once, as a
+  # param of its own, and passes it to both. A document that needs more is
+  # refused here with its location.
+  capacities:
+    type: string
+    default: ""
   # What the build writes: `image` (the document image), `paths` (its
   # path pack, `VideoDraw` PATH_PACK: every picture's paths, for a consumer
   # to hold in place, as a panel's driver holds it through a `pack` param;
@@ -108,6 +116,7 @@ modules:
     fonts: ${param:fonts}
     scales: ${param:scales}
     profile: ${param:profile}
+    capacities: ${param:capacities}
     emit: ${param:emit}
     pictures: ${param:pictures}
     ops: ${param:ops}

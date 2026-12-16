@@ -75,7 +75,7 @@ pub mod media;
 #[path = "../../common/model.rs"]
 pub mod model;
 // The tier profile, from the model contract that mounts it.
-use model::{profile, tier};
+use model::{profile, tables, tier};
 #[path = "../../common/call.rs"]
 pub mod call;
 #[path = "../../common/front_end.rs"]
@@ -227,7 +227,19 @@ struct State {
     tree: Tree,
     work: layout::Work,
     list: DrawList,
+    /// What the tables of the above are carved from.
+    held: tables::Held<HELD>,
 }
+
+const HELD: usize = tables::bytes(
+    &[
+        Tree::EACH,
+        layout::Work::EACH,
+        DrawList::EACH,
+        images::Images::EACH,
+    ],
+    images::Images::pixel_bytes(&tables::HOLDS) + model::Model::item_bytes(&tables::HOLDS),
+);
 
 const STATE_SIZE: usize = core::mem::size_of::<State>();
 fluxor_rt::module_facts! { state: State, arena: ARENA_BYTES }
@@ -753,9 +765,15 @@ fn draw_file(s: &mut State, path: &[u8], k: usize, ev: Event) -> Outcome {
         return Outcome::Failed;
     };
     let by = profile::admits(&ACTIVE);
-    let admitted = profile::admit(&by, doc.profile(), doc.needs(), doc.capacities());
+    let admitted = profile::admit(
+        &by,
+        &tables::HOLDS,
+        doc.profile(),
+        doc.needs(),
+        doc.capacities(),
+    );
     if let Err(profile::Refusal::Capacity(k, needs)) = admitted {
-        capacity_detail(s, name, k, (needs, by.holds[k]));
+        capacity_detail(s, name, k, (needs, tables::HOLDS[k]));
         return Outcome::Bound;
     }
     if admitted.is_err() {
@@ -916,11 +934,11 @@ fn fill_model(model: &mut model::Model, doc: &document::Doc) {
                 u32_at(n, document::N_LIST),
                 u16_at(n, document::N_MAX) as usize,
             );
-            let held = max.min(model::MAX_ITEMS).max(model.count(list));
+            let held = max.min(model.max_items()).max(model.count(list));
             model.set_count(list, held);
             for index in 0..held {
                 for field in 0..model::MAX_FIELDS {
-                    model.set_item(list, index, field, &text[..model::ITEM_TEXT]);
+                    model.set_item(list, index, field, &text[..model.item_text()]);
                 }
             }
         } else if n[document::N_TEXT_KIND] == document::T_MODEL {
@@ -1300,6 +1318,15 @@ pub unsafe extern "C" fn module_new(
         }
         ptr::write_bytes(state, 0, STATE_SIZE);
         let s = &mut *(state as *mut State);
+        let mut b = s.held.block();
+        s.tree.carve(&mut b);
+        s.work.carve(&mut b);
+        s.list.carve(&mut b);
+        s.model.carve(&mut b);
+        s.images.carve(&mut b);
+        if !b.whole() {
+            return -4;
+        }
         s.syscalls = syscalls as *const SyscallTable;
         s.cases_in = in_chan;
         s.report_out = out_chan;

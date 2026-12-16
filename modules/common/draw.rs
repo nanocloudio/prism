@@ -15,6 +15,10 @@
 pub mod fixed;
 pub use fixed::{Arr, Slice};
 
+use super::profile::{CAPACITIES, C_GLYPHS, C_OPS};
+use super::tables::{Block, Table};
+use core::mem::size_of;
+
 /// Sub-pixel units per device pixel.
 pub const FX: i32 = 64;
 
@@ -44,16 +48,11 @@ pub fn floor_rem(a: i32, b: i32) -> i32 {
     }
 }
 
-/// Most operations one frame may hold.
-pub const MAX_OPS: usize = super::tier::ACTIVE.max_ops;
-/// Most glyphs one frame may hold, over all runs.
-pub const MAX_GLYPHS: usize = super::tier::ACTIVE.max_glyphs;
-
 /// Most stops one gradient paint holds (`Profile::gradient_stops`).
 pub const PAINT_STOPS: usize = super::tier::ACTIVE.gradient_stops as usize;
-/// Most gradient paints one frame holds (boxes of one gradient and one
-/// size share theirs).
-pub const MAX_PAINTS: usize = super::tier::ACTIVE.max_ops / 32;
+/// Operations a frame holds for each gradient paint it does (boxes of one
+/// gradient and one size share theirs).
+const OPS_A_PAINT: usize = 32;
 
 /// A gradient paint, resolved for one size of box: `VideoDraw`'s PAINT
 /// (`PAINT_LINEAR`, `PAINT_RADIAL` or `PAINT_SWEEP`, an `EXTEND_*`), its
@@ -583,11 +582,11 @@ pub const FX_MASK_LUM: u8 = 3;
 pub const SIDE_ALL: u8 = 0xFF;
 
 pub struct DrawList {
-    ops: Arr<Op, MAX_OPS>,
+    ops: Table<Op>,
     len: usize,
-    glyphs: Arr<Glyph, MAX_GLYPHS>,
+    glyphs: Table<Glyph>,
     glyphs_len: usize,
-    paints: Arr<PaintDef, MAX_PAINTS>,
+    paints: Table<PaintDef>,
     npaints: usize,
     /// Set when a push was refused because the list was full. The frame is
     /// then incomplete and the producer must say so rather than present it
@@ -599,25 +598,20 @@ pub struct DrawList {
     pub now: i64,
 }
 
-impl Default for DrawList {
-    fn default() -> DrawList {
-        DrawList::new()
-    }
-}
-
 impl DrawList {
-    pub const fn new() -> DrawList {
-        DrawList {
-            ops: Arr([Op::FillRect(Rect::ZERO, Rgba::NONE); MAX_OPS]),
-            len: 0,
-            glyphs: Arr([Glyph { id: 0, y: 0, x: 0 }; MAX_GLYPHS]),
-            glyphs_len: 0,
-            paints: Arr([PaintDef::NONE; MAX_PAINTS]),
-            npaints: 0,
-            overflowed: false,
-            #[cfg(not(feature = "panel"))]
-            now: 0,
-        }
+    /// Bytes its tables take for one of each capacity (`profile::C_*`).
+    pub const EACH: [u32; CAPACITIES] = {
+        let mut e = [0; CAPACITIES];
+        e[C_OPS] = (size_of::<Op>() + size_of::<PaintDef>().div_ceil(OPS_A_PAINT)) as u32;
+        e[C_GLYPHS] = size_of::<Glyph>() as u32;
+        e
+    };
+
+    /// Take its tables from `b`.
+    pub fn carve(&mut self, b: &mut Block) {
+        b.fill(&mut self.ops, C_OPS);
+        b.take(&mut self.paints, b.held(C_OPS) / OPS_A_PAINT);
+        b.fill(&mut self.glyphs, C_GLYPHS);
     }
 
     pub fn clear(&mut self) {
@@ -633,7 +627,7 @@ impl DrawList {
         if let Some(k) = self.paints[..self.npaints].iter().position(|q| q == p) {
             return Some(k as u16);
         }
-        if self.npaints == MAX_PAINTS {
+        if self.npaints == self.paints.len() {
             self.overflowed = true;
             return None;
         }
@@ -654,11 +648,11 @@ impl DrawList {
 
     /// Paint `k` (`Op::Gradient`).
     pub fn paint(&self, k: u16) -> &PaintDef {
-        &self.paints[(k as usize).min(MAX_PAINTS.max(1) - 1)]
+        &self.paints[(k as usize).min(self.paints.len().wrapping_sub(1))]
     }
 
     pub fn push(&mut self, op: Op) {
-        if self.len < MAX_OPS {
+        if self.len < self.ops.len() {
             self.ops[self.len] = op;
             self.len += 1;
         } else {
@@ -685,7 +679,7 @@ impl DrawList {
         if n == 0 {
             return;
         }
-        if self.len >= MAX_OPS || self.glyphs_len + n > MAX_GLYPHS {
+        if self.len >= self.ops.len() || self.glyphs_len + n > self.glyphs.len() {
             self.overflowed = true;
             return;
         }

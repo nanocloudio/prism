@@ -27,16 +27,15 @@ pub mod draw;
 pub mod fonts;
 #[path = "../../common/images.rs"]
 pub mod images;
-#[path = "../../common/profile.rs"]
-pub mod profile;
+#[path = "../../common/model.rs"]
+pub mod model;
+use model::{profile, tables, tier};
 #[path = "../../common/raster.rs"]
 pub mod raster;
 #[path = "../../common/raster_ref.rs"]
 pub mod raster_ref;
 #[path = "../../common/text_out.rs"]
 pub mod text_out;
-#[path = "../../common/tier.rs"]
-pub mod tier;
 
 use draw::{DrawList, Op, Rect, Rgba, FX, SIDE_ALL};
 use raster::SCRATCH_BPP;
@@ -93,7 +92,14 @@ struct Probe {
     scratch_b: [u8; SCRATCH],
     band_a: [u8; BAND],
     band_b: [u8; BAND],
+    /// What the tables of the above are carved from.
+    held: tables::Held<HELD>,
 }
+
+const HELD: usize = tables::bytes(
+    &[DrawList::EACH, images::Images::EACH],
+    images::Images::pixel_bytes(&tables::HOLDS),
+);
 
 fluxor_rt::module_facts! { state: Probe }
 
@@ -586,6 +592,12 @@ pub unsafe extern "C" fn module_new(
         }
         ptr::write_bytes(state, 0, core::mem::size_of::<Probe>());
         let s = &mut *(state as *mut Probe);
+        let mut b = s.held.block();
+        s.list.carve(&mut b);
+        s.images.carve(&mut b);
+        if !b.whole() {
+            return -4;
+        }
         s.syscalls = syscalls as *const SyscallTable;
         s.out = out_chan;
         if !params.is_null() && params_len >= 4 && *params == 0xFE && *params.add(1) == 0x01 {

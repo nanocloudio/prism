@@ -19,7 +19,8 @@
 
 use core::cell::Cell;
 
-use super::{Arr, Kind, Tree, Work, MAX_NODES, NONE};
+use super::super::tables::Table;
+use super::{Kind, Tree, Work, NONE};
 
 /// What of a node is asked for: its min-content width, its height, its
 /// first baseline or its last.
@@ -100,7 +101,7 @@ impl Asked {
     }
 }
 
-pub(super) type Memos = Arr<Memo, MAX_NODES>;
+pub(super) type Memos = Table<Memo>;
 
 impl Tree {
     /// Note that `what` of node `i` is asked for.

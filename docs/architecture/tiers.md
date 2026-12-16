@@ -1,9 +1,10 @@
 # Tiers
 
-Prism is one engine admitted in tiers. A tier is a **profile**: the capacities
-a session built for it holds, and the capabilities it has. The same `no_std`
-source builds in each tier. The build chooses the profile, and the profile
-chooses what is compiled in and how big every table is.
+Prism is one engine admitted in tiers. A tier is a **profile**: the
+capabilities a session built for it has, and the most a document compiled for
+it may need. The same `no_std` source builds in each tier. The build chooses
+the profile, and the profile chooses what is compiled in. How much a session
+holds is its graph's to say, as params.
 
 ![One engine, admitted in tiers](../diagrams/tiers.svg)
 
@@ -19,7 +20,6 @@ chooses what is compiled in and how big every table is.
 | Document image | up to 12 KiB | up to 512 KiB |
 | Text per document | 2 KiB | 4 KiB |
 | Glyph packs | 1 | 8 |
-| Session state | 120 KiB | 4 MiB |
 | Frame | a draw list sent to the panel driver | rasterised in bands by the session |
 | Document | compiled ahead, read in place from flash | compiled ahead, or while running |
 | Images | 4, up to 32 px a side | 16, up to 256 px a side |
@@ -27,6 +27,38 @@ chooses what is compiled in and how big every table is.
 | Capabilities | text, media | tables, text, compiles, media, animations, shaping, nesting, embeds, paged media |
 
 The values come from `modules/common/profile.rs`, which is the source of truth.
+
+## What an instance holds
+
+Each capacity is an integer param of `prism_session`, named as a refusal names
+it: `max_nodes`, `max_text`, `max_ext`, `max_splits`, `max_flex`, `max_floats`,
+`max_depth`, `max_ops`, `max_glyphs`, `effect_entries`, `max_items`,
+`item_text`, `text_fonts`, `max_shaped`, `max_images`, `image_side`,
+`max_media` and `doc_bytes`. Five more say what no document records:
+`image_bytes` and `item_bytes`, the bytes the application's images and list
+items take (each a product of two capacities); `draw_bytes`, one frame's draw
+list; `frame_device_w`, the widest frame drawn, in device pixels; and
+`pack_bytes`, the glyph packs read from files.
+
+The session takes one block from its heap as it is made and carves every table
+from it. The manifest's `heap_per_param` charges each figure, so the node's
+memory budget shows what a document costs, and a graph that states its
+document's figures pays for that document alone. A block that does not fit
+refuses the instance.
+
+Left unset, a figure is the target's default, whichever the variant: on a host
+a generous one, as the `interactive` column gives; on a microcontroller little
+more than an empty document, so its graph states each. A graph with a document
+it builds states each figure once, as a param of its own, and passes it to the
+session and to the compiler (`capacities`), which refuses a document that
+needs more where it needs it (`examples/panel/pico2w.yaml`).
+
+A capacity never changes a pixel: a document is drawn the same by every session
+that admits it.
+
+Three figures stay the build's, since each sizes an array on the stack or a
+table compiled in: the longest run shaped at once, a gradient's stops, and the
+glyph packs a session loads.
 
 ## Capabilities compile out
 

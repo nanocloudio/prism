@@ -13,6 +13,36 @@ hardware_targets = ["wasm", "bcm2712", "linux", "rp2350"]
 [build]
 opt_level = "z"
 
+# What an instance holds is its params': each names a capacity, or bytes
+# the instance takes, and its heap is sized from them. `base` is the rest:
+# the rasteriser, the draw encoder, text fields and the images decoded. The
+# session asserts at build that each `bytes_each` is what it carves
+# (`CHARGED`), and the build that each `default` and `base` is its own.
+[capacities.heap_per_param]
+base = { default = 43473760, aarch64 = 43474452 }
+params = [
+    { tag = 21, default = { default = 256, thumbv8m = 8 }, bytes_each = 218 },
+    { tag = 22, default = { default = 4096, thumbv8m = 64 }, bytes_each = 1 },
+    { tag = 23, default = { default = 256, thumbv8m = 0 }, bytes_each = 172 },
+    { tag = 24, default = { default = 256, thumbv8m = 0 }, bytes_each = 2 },
+    { tag = 25, default = { default = 48, thumbv8m = 0 }, bytes_each = 64 },
+    { tag = 26, default = { default = 32, thumbv8m = 0 }, bytes_each = 200 },
+    { tag = 27, default = { default = 64, thumbv8m = 4 }, bytes_each = 32 },
+    { tag = 28, default = { default = 2048, thumbv8m = 32 }, bytes_each = 66 },
+    { tag = 29, default = { default = 8192, thumbv8m = 64 }, bytes_each = 8 },
+    { tag = 30, default = { default = 32, thumbv8m = 0 }, bytes_each = 312 },
+    { tag = 33, default = { default = 32, thumbv8m = 1 }, bytes_each = 100 },
+    { tag = 34, default = { default = 4096, thumbv8m = 64 }, bytes_each = 32 },
+    { tag = 35, default = { default = 16, thumbv8m = 0 }, bytes_each = 16 },
+    { tag = 37, default = { default = 2, thumbv8m = 0 }, bytes_each = 48 },
+    { tag = 38, default = { default = 524288, thumbv8m = 1024 }, bytes_each = 2 },
+    { tag = 39, default = { default = 2228224, thumbv8m = 0 }, bytes_each = 1 },
+    { tag = 40, default = { default = 33280, thumbv8m = 0 }, bytes_each = 1 },
+    { tag = 41, default = { default = 4194304, thumbv8m = 1024 }, bytes_each = 1 },
+    { tag = 42, default = { default = 3840, thumbv8m = 480 }, bytes_each = 64 },
+    { tag = 43, default = { default = 67108864, thumbv8m = 0 }, bytes_each = 1 },
+]
+
 # The tier profile is the build's variant: `interactive` (the
 # default) or `panel`, which a graph selects with `variant: panel`; the
 # profile's capacities and capabilities size and shape the module
@@ -29,6 +59,20 @@ default = true
 [[variant]]
 name = "panel"
 features = ["panel", "session"]
+# A panel keeps one document image, works layout out in its draw stream and
+# publishes no accessibility tree.
+[variant.capacities.heap_per_param]
+base = { default = 6528, aarch64 = 6604 }
+params = [
+    { tag = 21, default = { default = 256, thumbv8m = 8 }, bytes_each = 170 },
+    { tag = 23, default = { default = 256, thumbv8m = 0 }, bytes_each = 160 },
+    { tag = 25, default = { default = 48, thumbv8m = 0 }, bytes_each = 0 },
+    { tag = 26, default = { default = 32, thumbv8m = 0 }, bytes_each = 0 },
+    { tag = 27, default = { default = 64, thumbv8m = 4 }, bytes_each = 0 },
+    { tag = 28, default = { default = 2048, thumbv8m = 32 }, bytes_each = 62 },
+    { tag = 38, default = { default = 524288, thumbv8m = 1024 }, bytes_each = 1 },
+    { tag = 42, default = { default = 3840, thumbv8m = 480 }, bytes_each = 0 },
+]
 # The panel's draw consumer (`draw_raster`'s `panel` build) has no buffers
 # of the band: no groups (`opacity`), clip paths or masks.
 [variant.ports.draw.facts]
@@ -217,6 +261,8 @@ required = false
 # rows as fit, at the widest frame half an RGB565 one's. Both formats are
 # declared (the composer cannot yet bind a set fact to an enum param), so
 # a graph sets `format` to one its display's `formats` names.
+# `width` is the widest frame the session draws (`frame_device_w`), which
+# the display must take; its height no capacity bounds, a band at a time.
 [[ports]]
 name = "pixels"
 direction = "output"
@@ -225,6 +271,7 @@ required = false
 [ports.facts]
 formats = ["rgb565", "rgba8"]
 regions = ["bands"]
+width = { param = "frame_device_w" }
 
 # out[1]: FMP command messages for whatever acts on them (a bank, a player).
 [[ports]]

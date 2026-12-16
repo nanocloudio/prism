@@ -27,41 +27,37 @@ use super::super::abi::contracts::glyph_pack::METRIC_USE_TYPO;
 use super::super::document::{
     Font, BOLD_PACKS, CUT_END, CUT_START, DASH_DOTTED, DL_LINE, DL_OVER, DL_THROUGH, DL_UNDER,
     FF_DISCRETIONARY, FF_HISTORICAL, FF_NO_COMMON_LIGATURES, FF_NO_CONTEXTUAL, FF_NO_KERNING,
-    FLOW_REVERSE, FLOW_WRAP, FLOW_WRAP_REVERSE, FONT0, JC_STRETCH, LB_BREAK_ALL, LB_JA_ZH,
-    LB_KEEP_ALL, LB_LINE, LB_LINE_LOOSE, LB_LINE_NORMAL, LB_NO_HYPHENS, LB_WORD, LB_WRAP,
-    LB_WRAP_ANYWHERE, LEVELS_END, LEVEL_APART, MAX_DECORS, MAX_FONTS, MAX_RUNS, NO_FACE,
+    FLOW_REVERSE, FLOW_WRAP, FLOW_WRAP_REVERSE, JC_STRETCH, LB_BREAK_ALL, LB_JA_ZH, LB_KEEP_ALL,
+    LB_LINE, LB_LINE_LOOSE, LB_LINE_NORMAL, LB_NO_HYPHENS, LB_WORD, LB_WRAP, LB_WRAP_ANYWHERE,
+    LEVELS_END, LEVEL_APART, MAX_DECORS, MAX_RUNS, NO_FACE,
 };
 use super::super::draw::fixed;
 use super::super::draw::{
     dev, floor_div, snap, Arr, DrawList, Glyph as DrawGlyph, Op, Rect, Rgba, Slice, FX,
 };
 use super::super::fonts::MAX_FACES;
+use super::super::profile::{CAPACITIES, C_FONTS, C_SHAPED};
 use super::super::shape::segment::{self, Presentation};
 use super::super::shape::{self, Face, Features, Script};
+use super::super::tables::{Block, Table};
 #[cfg(not(feature = "panel"))]
 use super::block::Wrap;
 use core::cell::Cell;
+use core::mem::size_of;
 // The code point at a byte: the one UTF-8 decoder (`shape::utf8`).
 use super::super::shape::utf8 as decode;
 use super::{
     cross_place, paint_border, spread, Align, Ext, Ix, Kind, Node, Size, TextAlign, Tree, Work,
-    DIR_LEVELS, DIR_RESOLVED, DIR_RTL, MAX_FLEX, NONE, NO_ATOM, NO_EXT, PAGED,
+    DIR_LEVELS, DIR_RESOLVED, DIR_RTL, NONE, NO_ATOM, NO_EXT, PAGED,
 };
 
 /// UAX #14, which the line break rule (`opportunity`) applies.
 #[path = "linebreak.rs"]
 pub mod linebreak;
 
-/// Stream items and shaped glyphs one tree may hold, over all blocks; the
-/// most characters shaped at once (a longer stretch is shaped in pieces,
-/// cut after a space where there is one); and the most fonts a document's
-/// text uses, from the build's tier profile. The panel profile draws no
-/// text until glyph packs can be read in place from flash (S1.6), so it
-/// holds next to no shaping state.
-pub const MAX_SHAPED: usize = super::super::tier::ACTIVE.max_shaped;
+/// The most characters shaped at once: a longer stretch is shaped in
+/// pieces, cut after a space where there is one.
 const SEGMENT: usize = super::super::tier::ACTIVE.segment;
-const TEXT_FONTS: usize = super::super::tier::ACTIVE.text_fonts;
-const _: () = assert!(TEXT_FONTS <= MAX_FONTS && MAX_SHAPED <= super::MAX_TEXT);
 
 /// What the stream yields.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -126,23 +122,25 @@ pub struct Metrics {
 
 /// The shaped text of every block, and the faces and fonts it is shaped
 /// with.
+#[repr(C)]
 pub struct Text {
-    pub faces: [Option<Face<'static>>; MAX_FACES],
-    pub fonts: [Font; TEXT_FONTS],
-    pub metrics: [Metrics; TEXT_FONTS],
-    pub nfonts: usize,
-    items: Arr<Ch, MAX_SHAPED>,
-    adv: Arr<i32, MAX_SHAPED>,
+    /// Stream items and shaped glyphs, over all blocks.
+    items: Table<Ch>,
+    adv: Table<i32>,
     nitems: usize,
-    glyphs: Arr<Shaped, MAX_SHAPED>,
+    glyphs: Table<Shaped>,
     nglyphs: usize,
+    pub fonts: Table<Font>,
+    pub metrics: Table<Metrics>,
+    pub nfonts: usize,
+    pub faces: [Option<Face<'static>>; MAX_FACES],
     buf: shape::Buffer<SEGMENT>,
 }
 
 /// The most items a block whose levels are resolved (`take_levels`)
 /// holds; a longer one is laid out left to right, and the compiler refuses
 /// static text that would need it.
-pub const BIDI_MAX: usize = if MAX_SHAPED < 1024 { 64 } else { 512 };
+pub const BIDI_MAX: usize = if cfg!(feature = "panel") { 64 } else { 512 };
 
 /// A line's items in visual order (UAX #9 L2), as last worked out: their
 /// indexes from its start and, where `Tree::bidi_order` places inline
@@ -155,60 +153,32 @@ pub(super) struct Bidi {
     keys: Arr<Cell<u32>, BIDI_MAX>,
 }
 
-impl Bidi {
-    pub const fn new() -> Bidi {
-        Bidi {
-            order: Arr([const { Cell::new(0) }; BIDI_MAX]),
-            #[cfg(not(feature = "panel"))]
-            w: Arr([const { Cell::new(0) }; BIDI_MAX]),
-            #[cfg(not(feature = "panel"))]
-            keys: Arr([const { Cell::new(0) }; BIDI_MAX]),
-        }
-    }
-}
-
 impl Text {
     /// The entries it holds: items or glyphs, whichever are more.
     pub fn held(&self) -> usize {
         self.nitems.max(self.nglyphs)
     }
 
-    pub const fn new() -> Text {
-        Text {
-            faces: [None; MAX_FACES],
-            fonts: [FONT0; TEXT_FONTS],
-            metrics: [Metrics {
-                ascent: 0,
-                descent: 0,
-                normal: 0,
-            }; TEXT_FONTS],
-            nfonts: 0,
-            items: Arr([Ch {
-                node: 0,
-                level: 0,
-                joined: false,
-                item: Item::Space,
-            }; MAX_SHAPED]),
-            adv: Arr([0; MAX_SHAPED]),
-            nitems: 0,
-            glyphs: Arr([Shaped {
-                id: 0,
-                face: 0,
-                font: 0,
-                item: 0,
-                y: 0,
-                x: 0,
-                adv: 0,
-            }; MAX_SHAPED]),
-            nglyphs: 0,
-            buf: shape::Buffer::new(),
-        }
-    }
-}
+    /// Bytes its tables take for one of each capacity (`profile::C_*`).
+    pub const EACH: [u32; CAPACITIES] = {
+        let mut e = [0; CAPACITIES];
+        e[C_SHAPED] = (size_of::<Ch>() + size_of::<i32>() + size_of::<Shaped>()) as u32;
+        e[C_FONTS] = (size_of::<Font>() + size_of::<Metrics>()) as u32;
+        e
+    };
 
-impl Default for Text {
-    fn default() -> Self {
-        Self::new()
+    /// Take its tables from `b`.
+    pub fn carve(&mut self, b: &mut Block) {
+        b.fill(&mut self.fonts, C_FONTS);
+        b.fill(&mut self.metrics, C_FONTS);
+        b.fill(&mut self.items, C_SHAPED);
+        b.fill(&mut self.adv, C_SHAPED);
+        b.fill(&mut self.glyphs, C_SHAPED);
+    }
+
+    /// The font `k` names, or the last of them.
+    fn font(&self, k: u8) -> usize {
+        (k as usize).min(self.fonts.len().wrapping_sub(1))
     }
 }
 
@@ -1219,8 +1189,8 @@ impl Tree {
         for (k, slot) in t.faces.iter_mut().enumerate() {
             *slot = faces.get(k).copied().flatten();
         }
-        t.nfonts = fonts.len().min(TEXT_FONTS);
-        for (k, f) in fonts.iter().take(TEXT_FONTS).enumerate() {
+        t.nfonts = fonts.len().min(t.fonts.len());
+        for (k, f) in fonts.iter().take(t.nfonts).enumerate() {
             t.fonts[k] = *f;
             t.metrics[k] = match f.faces[0] {
                 NO_FACE => Metrics::default(),
@@ -1236,8 +1206,9 @@ impl Tree {
     }
 
     /// The metrics of font `k`.
+    #[inline(always)]
     pub fn font_metrics(&self, k: u8) -> Metrics {
-        self.shaped.metrics[(k as usize).min(TEXT_FONTS - 1)]
+        self.shaped.metrics[self.shaped.font(k)]
     }
 
     /// Shape every block's text, once the tree is built.
@@ -1261,7 +1232,7 @@ impl Tree {
             let item0 = shaped.nitems;
             let glyph0 = shaped.nglyphs;
             for c in Stream::new(&nodes[..], &exts[..], &text[..], *len, root) {
-                if shaped.nitems == MAX_SHAPED {
+                if shaped.nitems == shaped.items.len() {
                     *overflowed = true;
                     break;
                 }
@@ -1277,11 +1248,6 @@ impl Tree {
                 shaped.nitems += 1;
             }
             let resolved = take_levels(shaped, &nodes[root], &text[..], item0);
-            if resolved {
-                nodes[root].dir |= DIR_RESOLVED;
-            } else {
-                nodes[root].dir &= !DIR_RESOLVED;
-            }
             // Right-to-left text the compiler did not resolve (text the
             // model binds) is refused: the reference browser would reorder it.
             let rtl = !resolved
@@ -1294,6 +1260,10 @@ impl Tree {
                 shape_block(shaped, &nodes[..], item0, overflowed);
             }
             let n = &mut nodes[root];
+            n.dir &= !DIR_RESOLVED;
+            if resolved {
+                n.dir |= DIR_RESOLVED;
+            }
             n.item0 = item0 as Ix;
             n.nitems = (shaped.nitems - item0) as Ix;
             n.glyph0 = glyph0 as Ix;
@@ -1303,7 +1273,8 @@ impl Tree {
 
     /// Item `k` of block `root`'s stream.
     fn item(&self, root: usize, k: u32) -> Ch {
-        self.shaped.items[self.nodes[root].item0 as usize + k as usize]
+        let first = self.nodes.near(root).item0 as usize;
+        *self.shaped.items.near(first + k as usize)
     }
 
     /// Item `k`'s advance on a line `w` fx wide (an atomic inline's
@@ -1314,7 +1285,8 @@ impl Tree {
             let m = self.ext_of(c.node as usize).margin;
             return self.atom_box(wk, c.node as usize, w).0 + m[1] + m[3];
         }
-        self.shaped.adv[self.nodes[root].item0 as usize + k as usize]
+        let first = self.nodes.near(root).item0 as usize;
+        *self.shaped.adv.near(first + k as usize)
     }
 
     /// Item `k`'s advance when it starts `at` fx from the content box's
@@ -2240,7 +2212,7 @@ impl Tree {
     /// U+002D (as the reference browser picks).
     fn hyphen(&self, root: usize, idx: u32) -> Option<Shaped> {
         let n = self.item(root, idx).node as usize;
-        let f = &self.shaped.fonts[(self.nodes[n].font as usize).min(TEXT_FONTS - 1)];
+        let f = &self.shaped.fonts[self.shaped.font(self.nodes[n].font)];
         let has = |cp| {
             self.shaped
                 .faces
@@ -2255,7 +2227,7 @@ impl Tree {
     /// Code point `cp` drawn alone in node `n`'s font: the glyph and its
     /// width.
     fn mark(&self, n: usize, cp: u32) -> Option<Shaped> {
-        let font = (self.nodes[n].font as usize).min(TEXT_FONTS - 1);
+        let font = self.shaped.font(self.nodes[n].font);
         let f = &self.shaped.fonts[font];
         let (x, face) = pick_face(&self.shaped.faces, f, cp, Presentation::Any)?;
         let id = face.pack.glyph(cp);
@@ -3013,7 +2985,7 @@ impl Tree {
                 out?
             }
             Kind::Block => {
-                let k = self.block_flow(wk, i, cw).1.min(MAX_FLEX);
+                let k = self.block_flow(wk, i, cw).1.min(wk.flowing.placed.len());
                 let mut found = None;
                 for j in 0..k {
                     let (c, r) = wk.flowing.placed[if last { k - 1 - j } else { j }].get();
@@ -3162,7 +3134,7 @@ impl Run {
         clip: Rect,
         k: i32,
     ) {
-        let font = &t.shaped.fonts[(g.font as usize).min(TEXT_FONTS - 1)];
+        let font = &t.shaped.fonts[t.shaped.font(g.font)];
         // Strikes are whole pixels per em: the nearest.
         // (A shift: a negative one is 0 either way.)
         let ppem = ((dev(font.size, k) + FX / 2) >> 6)
@@ -3347,7 +3319,7 @@ fn rtl_char(cp: u32) -> bool {
 /// Shape the items of one block, from `item0` to the last item.
 fn shape_block(t: &mut Text, nodes: &[Node], item0: usize, overflowed: &mut bool) {
     let end = t.nitems;
-    let last_font = TEXT_FONTS as u8 - 1;
+    let last_font = t.font(u8::MAX) as u8;
     let mut k = item0;
     while k < end {
         let c = t.items[k];
@@ -3509,7 +3481,7 @@ fn shape_block(t: &mut Text, nodes: &[Node], item0: usize, overflowed: &mut bool
         let mut pen = 0i32;
         for j in 0..t.buf.len {
             let g = t.buf.glyphs[j];
-            if t.nglyphs == MAX_SHAPED {
+            if t.nglyphs == t.glyphs.len() {
                 *overflowed = true;
                 break;
             }

@@ -91,7 +91,7 @@ pub mod interact;
 #[path = "../../common/layout.rs"]
 pub mod layout;
 // The tier profile, from the model contract that mounts it.
-use model::{profile, tier};
+use model::{profile, tables, tier};
 #[path = "../../common/render.rs"]
 pub mod render;
 #[path = "../../common/shape.rs"]
@@ -114,8 +114,6 @@ pub mod call;
 pub mod front_end;
 /// Whether this tier takes images while it runs (`CAP_COMPILES`).
 const LIVE: bool = ACTIVE.has(profile::CAP_COMPILES);
-/// Where an image being received is held, apart from the one on screen.
-const STAGE_BYTES: usize = if LIVE { DOC_BYTES } else { 0 };
 /// The record buffer of the call to the compiler.
 const CALL_REC: usize = if LIVE {
     abi::contracts::exchange::RECORD_MAX
@@ -144,6 +142,8 @@ use draw::{fixed, Arr, DrawList, FX};
 use interact::{Interaction, Target};
 use layout::Tree;
 use model::{Applied, Model};
+use profile as cap;
+use tables::{Block, Table};
 
 // --- Frame geometry ------------------------------------------------------
 
@@ -172,17 +172,13 @@ const MIN_H: i32 = 160;
 const MAX_SCALE: i32 = ACTIVE.max_scale;
 const MAX_DEVICE_PX: i32 = 4_200_000;
 
-/// Largest document image held, where it is read from a file; on the
-/// RP2350 the image is read in place from flash (`fluxor_rt::asset`).
-const DOC_BYTES: usize = ACTIVE.doc_bytes;
-
 // A session that does not draw pixels itself (the panel's: its driver
 // draws the list) holds no band. One that does draws with Fluxor's
 // rasteriser (`render.rs`, on the heap) into this band: `BAND_ROWS` rows
 // of the widest frame in RGB565, half as many in RGBA8, so the format
 // costs no memory.
-const BAND_BYTES: usize = if ACTIVE.rasterises {
-    (MAX_W * MAX_SCALE * BAND_ROWS * 2) as usize
+const BAND_BYTES_A_PX: usize = if ACTIVE.rasterises {
+    BAND_ROWS as usize * 2
 } else {
     0
 };
@@ -198,17 +194,16 @@ const RENDER_BYTES: u32 = if ACTIVE.rasterises {
 // the surface and the last ends the frame.
 const REGION_HDR: usize = vr::HEADER;
 const CHUNK_BYTES: usize = 4096;
+/// Bytes of a running source's row read at once.
+const ROW_BYTES: usize = 512;
 
 const TRAITS_BYTES: usize = st::EVENT_SIZE;
 const INPUT_BYTES: usize = 16;
-const VIDEO_BYTES: usize = images::MAX_SIDE * images::MAX_SIDE * 2;
 
 /// The `video` inputs: `video0` (in[4]) and `video1` (in[8]).
 const VIDEO_INPUTS: usize = 2;
 /// `Session::video_src` while no source holds the frame buffer.
 const NO_VIDEO_SOURCE: u8 = 0xFF;
-/// Media elements a document may have (`Profile::max_media`).
-const MAX_MEDIA: usize = ACTIVE.max_media;
 
 /// A media element's state (`media.rs`): its model values,
 /// what was last reported, and whether its `media.open` (and, autoplaying,
@@ -277,7 +272,7 @@ struct Session {
     /// document's media elements.
     media_out: i32,
     media_in: i32,
-    media: Arr<MediaEl, MAX_MEDIA>,
+    media: Table<MediaEl>,
     nmedia: usize,
     /// `roots` and `origins`: what the graph's loader grants, the
     /// ceiling the document's static needs must lie within.
@@ -295,7 +290,7 @@ struct Session {
     /// The region being read on `video`: its header, and bytes of it read.
     video_hdr: [u8; vr::HEADER],
     video_hdr_fill: usize,
-    video_buf: Arr<u8, VIDEO_BYTES>,
+    video_buf: Table<u8>,
 
     model: Model,
     /// The document image, loaded from `document` before the first frame;
@@ -318,10 +313,10 @@ struct Session {
     calls: u32,
     call: call::Call<CALL_REC>,
     staged: usize,
-    stage: Arr<u8, STAGE_BYTES>,
+    stage: Table<u8>,
     /// The glyph packs the document's text is drawn with, from `fonts`.
     fonts: fonts::Fonts,
-    doc: Arr<u8, DOC_BYTES>,
+    doc: Table<u8>,
     clear: draw::Rgba,
     focus: draw::Rgba,
     focus_w: i32,
@@ -383,7 +378,177 @@ struct Session {
     #[cfg(not(feature = "panel"))]
     work: layout::Work,
     list: DrawList,
-    band: [u8; REGION_HDR + BAND_BYTES],
+    band: Table<u8>,
+    /// Each node published to the accessibility tree: its id, or 0.
+    ids: Table<u32>,
+    /// What the instance holds of each capacity (`profile::C_*`, then
+    /// `H_*`), from its params.
+    holds: [u32; HELD],
+}
+
+/// What sizes the instance and no document's record names, after the
+/// record's capacities in `Session::holds`: bytes of the application's
+/// images (and of a running source's frame), of every list's items and of
+/// the draw stream, the widest frame drawn, in device pixels, and bytes of
+/// glyph packs read from files.
+const H_IMAGE_BYTES: usize = cap::CAPACITIES;
+const H_ITEM_BYTES: usize = cap::CAPACITIES + 1;
+const H_DRAW_BYTES: usize = cap::CAPACITIES + 2;
+const H_FRAME_W: usize = cap::CAPACITIES + 3;
+const H_PACK_BYTES: usize = cap::CAPACITIES + 4;
+const HELD: usize = cap::CAPACITIES + 5;
+
+/// Bytes of the instance's heap for one of each it holds: what the
+/// manifest's `heap_per_param` charges for one (`CHARGED`). All but the
+/// glyph packs', a block each as it is read, are in the instance's block.
+const EACH: [u32; HELD] = {
+    let mut e = [0; HELD];
+    let parts = [Tree::EACH, WORK_EACH, DrawList::EACH, images::Images::EACH];
+    let mut k = 0;
+    while k < cap::CAPACITIES {
+        let mut p = 0;
+        while p < parts.len() {
+            e[k] += parts[p][k];
+            p += 1;
+        }
+        k += 1;
+    }
+    if ACTIVE.rasterises {
+        // The accessibility tree's `ids`.
+        e[cap::C_NODES] += 4;
+    }
+    e[cap::C_MEDIA] = core::mem::size_of::<MediaEl>() as u32;
+    // The image on screen, and one being received.
+    e[cap::C_DOC_BYTES] = 1 + LIVE as u32;
+    e[H_IMAGE_BYTES] = 1;
+    e[H_ITEM_BYTES] = 1;
+    e[H_DRAW_BYTES] = 1;
+    e[H_FRAME_W] = BAND_BYTES_A_PX as u32;
+    e[H_PACK_BYTES] = 1;
+    e
+};
+
+/// What a panel's layout works in is its draw stream (`DrawOut::work`).
+#[cfg(feature = "panel")]
+const WORK_EACH: [u32; cap::CAPACITIES] = [0; cap::CAPACITIES];
+#[cfg(not(feature = "panel"))]
+const WORK_EACH: [u32; cap::CAPACITIES] = layout::Work::EACH;
+
+/// Bytes of the block no capacity scales: a band's header, and what
+/// aligning its tables takes.
+const BLOCK_BASE: usize = REGION_HDR + tables::PADS;
+
+/// Take the instance's block from the heap and carve its tables from it;
+/// whether it could, said when not.
+#[inline(never)]
+fn carve(s: &mut Session) -> bool {
+    let h = s.holds;
+    let Some((record, _)) = h.split_first_chunk::<{ cap::CAPACITIES }>() else {
+        return false;
+    };
+    // What its images and items take is a product of two capacities each, and
+    // what a panel lays out in is its draw stream: a param of its own for
+    // each, held to the capacities it is for.
+    let side = images::slot_bytes(h[cap::C_IMAGE_SIDE] as usize);
+    let images = images::Images::pixel_bytes(record).saturating_add(side);
+    let items = Model::item_bytes(record);
+    #[cfg(feature = "panel")]
+    let layout = layout::Work::EACH
+        .iter()
+        .zip(record)
+        .fold(WORK_PADS, |n, (&e, &v)| {
+            n.saturating_add((v as usize).saturating_mul(e as usize))
+        });
+    #[cfg(not(feature = "panel"))]
+    let layout = 0;
+    for (what, name, needs, k) in [
+        (
+            &b"its images need"[..],
+            &b"image_bytes"[..],
+            images,
+            H_IMAGE_BYTES,
+        ),
+        (b"its lists' items need", b"item_bytes", items, H_ITEM_BYTES),
+        (b"laying out needs", b"draw_bytes", layout, H_DRAW_BYTES),
+    ] {
+        if needs > h[k] as usize {
+            short(s, what, name, needs as u32, h[k]);
+            return false;
+        }
+    }
+    let bytes = h
+        .iter()
+        .zip(&EACH)
+        .take(H_PACK_BYTES)
+        .fold(BLOCK_BASE, |n, (&v, &e)| {
+            n.saturating_add((v as usize).saturating_mul(e as usize))
+        });
+    let at = zeroed(
+        s,
+        bytes,
+        b"[prism] the heap cannot hold the capacities its params state",
+    );
+    // SAFETY: zeroed and this instance's alone, for as long as it lives;
+    // zeros are a value of every entry.
+    let mut b = unsafe { Block::new(at, bytes, record) };
+    let b = &mut b;
+    s.tree.carve(b);
+    s.list.carve(b);
+    s.model.carve(b);
+    s.images.carve(b);
+    b.fill(&mut s.media, cap::C_MEDIA);
+    b.fill(&mut s.doc, cap::C_DOC_BYTES);
+    #[cfg(not(feature = "panel"))]
+    {
+        s.work.carve(b);
+        b.fill(&mut s.stage, cap::C_DOC_BYTES);
+        b.fill(&mut s.ids, cap::C_NODES);
+        b.take(
+            &mut s.band,
+            REGION_HDR + h[H_FRAME_W] as usize * BAND_BYTES_A_PX,
+        );
+    }
+    b.take(&mut s.video_buf, side);
+    if !s.draw.is_null() {
+        let d = unsafe { &mut *s.draw };
+        b.take(&mut d.buf, h[H_DRAW_BYTES] as usize);
+        #[cfg(feature = "panel")]
+        {
+            // SAFETY: the stream's own bytes, which `DrawOut::work` lends
+            // only while none waits to be sent. Any bytes are a `Work`.
+            let mut w = unsafe { Block::new(d.buf.as_mut_ptr(), d.buf.len(), record) };
+            d.work.carve(&mut w);
+            if !w.whole() {
+                return false;
+            }
+        }
+    }
+    b.whole()
+}
+
+/// What aligning the tables of a `layout::Work` takes.
+#[cfg(feature = "panel")]
+const WORK_PADS: usize = 64;
+
+/// Log that `what` needs more of `name` than the session holds.
+#[inline(never)]
+fn short(s: &Session, what: &[u8], name: &[u8], needs: u32, holds: u32) {
+    let mut digits = [0u8; 12];
+    let mut m = Arr([0u8; 160]);
+    let mut o = resource::Out::new(&mut m);
+    o.put(b"[prism] ");
+    o.put(what);
+    o.put(b" `");
+    o.put(name);
+    o.put(b"` ");
+    o.put(instance::decimal(
+        needs.min(i32::MAX as u32) as i32,
+        &mut digits,
+    ));
+    o.put(b"; this session holds ");
+    o.put(instance::decimal(holds as i32, &mut digits));
+    let n = o.len;
+    log(s, &m[..n]);
 }
 
 const STATE_SIZE: usize = core::mem::size_of::<Session>();
@@ -394,21 +559,6 @@ const STATE_SIZE: usize = core::mem::size_of::<Session>();
 // scheduler's stack fence reports the depth reached on the device.
 fluxor_rt::module_facts! { state: Session, arena: ARENA_BYTES }
 
-/// The heap holds the glyph packs read from files (`pack_arena`). A
-/// profile that reads them in place (the panel's: 0) gets room for them
-/// where the build is for a host anyway, whose assets are files, so the
-/// panel tier runs off the chip; on the chip it reads them in place and
-/// the heap holds none. A megabyte of packs: the panel's, a 16 px face
-/// of ASCII and Latin-1, is about 45 KB.
-#[cfg(target_arch = "arm")]
-const PACK_ARENA: u32 = ACTIVE.pack_arena;
-#[cfg(not(target_arch = "arm"))]
-const PACK_ARENA: u32 = if ACTIVE.pack_arena == 0 {
-    1024 * 1024
-} else {
-    ACTIVE.pack_arena
-};
-
 /// The heap the accessibility tree and text fields take: on tiers with a
 /// platform mirror (a browser's); a panel has none, and its heap does not
 /// hold them.
@@ -418,13 +568,8 @@ const ACCESS_ARENA: u32 = if ACTIVE.rasterises { ACCESS_BYTES } else { 0 };
 /// rounding to 16 bytes and its canary (Fluxor's heap).
 const HEAP_SLACK: u32 = 256;
 
-const ARENA_BYTES: u32 = PACK_ARENA
-    + ACTIVE.draw_bytes
-    + DRAW_OUT_BYTES
-    + ACCESS_ARENA
-    + RENDER_BYTES
-    + RASTER_ARENA
-    + HEAP_SLACK;
+const ARENA_BYTES: u32 =
+    BLOCK_BASE as u32 + DRAW_OUT_BYTES + ACCESS_ARENA + RENDER_BYTES + RASTER_ARENA + HEAP_SLACK;
 
 /// The raster images' heap: the decoding (`Rasters`) and the pixels held,
 /// a block an image.
@@ -469,18 +614,16 @@ const R_HEAD: u8 = 2;
 const R_PIXELS: u8 = 3;
 
 /// The `draw` output's encoder and the frame's stream: `len` bytes of
-/// `buf` (profile `draw_bytes`), `sent` of them written.
+/// `buf` (`draw_bytes`), `sent` of them written.
 struct DrawOut {
     enc: video_draw::Encoder,
     len: usize,
     sent: usize,
-    buf: Stream,
+    buf: Table<u8>,
+    /// What a panel lays out in: tables in `buf`'s own bytes.
+    #[cfg(feature = "panel")]
+    work: layout::Work,
 }
-
-/// The stream's bytes, aligned for what a panel's layout works in
-/// (`DrawOut::work`).
-#[repr(align(8))]
-struct Stream([u8; ACTIVE.draw_bytes as usize]);
 
 #[cfg(feature = "panel")]
 impl DrawOut {
@@ -488,17 +631,7 @@ impl DrawOut {
     /// frame's are sent, until the next frame's are written over them
     /// (`encode_draw`). `None` while any is still to send.
     fn work(&mut self) -> Option<&mut layout::Work> {
-        const {
-            assert!(core::mem::size_of::<layout::Work>() <= core::mem::size_of::<Stream>());
-            assert!(core::mem::align_of::<layout::Work>() <= core::mem::align_of::<Stream>());
-        }
-        if self.sent < self.len {
-            return None;
-        }
-        // SAFETY: the bytes are initialised (`zeroed`), hold a `Work` and
-        // are aligned for one, and any bytes are one. They are borrowed with
-        // `self`, so nothing sends or encodes while it is used.
-        Some(unsafe { &mut *self.buf.0.as_mut_ptr().cast() })
+        (self.sent >= self.len).then_some(&mut self.work)
     }
 }
 
@@ -518,7 +651,7 @@ macro_rules! work {
     };
 }
 
-const DRAW_OUT_BYTES: u32 = core::mem::size_of::<DrawOut>() as u32 - ACTIVE.draw_bytes;
+const DRAW_OUT_BYTES: u32 = core::mem::size_of::<DrawOut>() as u32;
 
 /// Bytes one accessibility batch holds (a node of its control's name, for
 /// every control on screen).
@@ -581,9 +714,154 @@ const _: () = assert!(
     "prism_session state exceeds its tier profile's budget"
 );
 
+/// What an instance holds of what its graph leaves unset: on a
+/// microcontroller little more than an empty document's, since each graph
+/// states its documents' figures; on a host generous ones. The target
+/// decides, never the variant, but for the three a build fixes.
+const DEFAULTS: [u32; HELD] = {
+    let built = cap::capacities(&ACTIVE);
+    let mut record = if cfg!(target_arch = "arm") {
+        let mut r = [0; cap::CAPACITIES];
+        r[cap::C_NODES] = 8;
+        r[cap::C_TEXT] = 64;
+        r[cap::C_DEPTH] = 4;
+        r[cap::C_OPS] = 32;
+        r[cap::C_GLYPHS] = 64;
+        r[cap::C_FONTS] = 1;
+        r[cap::C_SHAPED] = 64;
+        r[cap::C_DOC_BYTES] = 1024;
+        r
+    } else {
+        cap::capacities(&cap::INTERACTIVE)
+    };
+    record[cap::C_STOPS] = built[cap::C_STOPS];
+    record[cap::C_FACES] = built[cap::C_FACES];
+    record[cap::C_SEGMENT] = built[cap::C_SEGMENT];
+    let mut d = [0; HELD];
+    let mut k = 0;
+    while k < record.len() {
+        d[k] = record[k];
+        k += 1;
+    }
+    d[H_IMAGE_BYTES] = (images::Images::pixel_bytes(&record)
+        + images::slot_bytes(record[cap::C_IMAGE_SIDE] as usize)) as u32;
+    d[H_ITEM_BYTES] = Model::item_bytes(&record) as u32;
+    if cfg!(target_arch = "arm") {
+        d[H_DRAW_BYTES] = 1024;
+        d[H_FRAME_W] = 480;
+    } else {
+        // A first frame defines its strikes: about 400 KB for a 16 px face
+        // of a monospace font with a full character set.
+        d[H_DRAW_BYTES] = 4 << 20;
+        d[H_FRAME_W] = 3840;
+        d[H_PACK_BYTES] = 64 << 20;
+    }
+    d
+};
+
+/// The first of the params that set what the instance holds; the rest
+/// follow it, in `HOLD_PARAMS`' order.
+const HOLD_TAG: u8 = 21;
+const HOLD_PARAMS: [u8; 23] = [
+    cap::C_NODES as u8,
+    cap::C_TEXT as u8,
+    cap::C_EXT as u8,
+    cap::C_SPLITS as u8,
+    cap::C_FLEX as u8,
+    cap::C_FLOATS as u8,
+    cap::C_DEPTH as u8,
+    cap::C_OPS as u8,
+    cap::C_GLYPHS as u8,
+    cap::C_EFFECTS as u8,
+    cap::C_ITEMS as u8,
+    cap::C_ITEM_TEXT as u8,
+    cap::C_FONTS as u8,
+    cap::C_SHAPED as u8,
+    cap::C_IMAGES as u8,
+    cap::C_IMAGE_SIDE as u8,
+    cap::C_MEDIA as u8,
+    cap::C_DOC_BYTES as u8,
+    H_IMAGE_BYTES as u8,
+    H_ITEM_BYTES as u8,
+    H_DRAW_BYTES as u8,
+    H_FRAME_W as u8,
+    H_PACK_BYTES as u8,
+];
+
+/// What the manifest charges for one of each (`heap_per_param`, a term a
+/// line: its tag first, `bytes_each` last), by tag: the module's own terms,
+/// restated by the `panel` variant's after them; `u32::MAX`, no term: a
+/// figure the block holds nothing for by itself. At 0, the rule's `base`
+/// for a build that states none of its own (wasm's). A drifted figure
+/// would size every instance's heap wrong.
+const CHARGED: [u32; 64] = {
+    const fn after(m: &[u8], i: usize, key: &[u8]) -> Option<u32> {
+        let mut k = 0;
+        while k < key.len() {
+            if i + k >= m.len() || m[i + k] != key[k] {
+                return None;
+            }
+            k += 1;
+        }
+        let (mut i, mut v) = (i + k, 0);
+        while i < m.len() && m[i].is_ascii_digit() {
+            v = v * 10 + (m[i] - b'0') as u32;
+            i += 1;
+        }
+        Some(v)
+    }
+    let m = include_bytes!("manifest.toml");
+    let (mut each, mut tag, mut i) = ([u32::MAX; 64], 0, 0);
+    while i < m.len() {
+        if m[i] == b't' {
+            if let Some(t) = after(m, i, b"tag = ") {
+                tag = t as usize;
+            }
+        } else if m[i] == b'b' {
+            let mut b = after(m, i, b"bytes_each = ");
+            if let Some(base) = after(m, i, b"base = { default = ") {
+                (tag, b) = (0, Some(base));
+            }
+            if let Some(b) = b {
+                if each[tag] == u32::MAX || cfg!(feature = "panel") {
+                    each[tag] = b;
+                }
+            }
+        }
+        i += 1;
+    }
+    each
+};
+const _: () = {
+    // The build checks the other targets' bases itself.
+    assert!(!cfg!(target_arch = "wasm32") || CHARGED[0] == ARENA_BYTES);
+    let mut k = 0;
+    while k < HOLD_PARAMS.len() {
+        let charged = CHARGED[HOLD_TAG as usize + k];
+        assert!(
+            EACH[HOLD_PARAMS[k] as usize] == if charged == u32::MAX { 0 } else { charged },
+            "a `heap_per_param` term of the manifest is not what `carve` takes"
+        );
+        k += 1;
+    }
+};
+
+/// Set what the instance holds from the params that say: one loop, since
+/// each is a figure kept as it came.
+#[inline(never)]
+fn hold(holds: &mut [u32; HELD], params: &[u8]) {
+    for (tag, value) in params_tlv::entries(params) {
+        let k = HOLD_PARAMS.get(tag.wrapping_sub(HOLD_TAG) as usize);
+        if let (Some(&k), Some(v)) = (k, value.first_chunk()) {
+            *fixed::at_mut(holds, k as usize) = u32::from_le_bytes(*v);
+        }
+    }
+}
+
 mod params_def {
+    use super::document::HEADER;
     use super::Session;
-    use super::{p_u32, p_u8};
+    use super::{cap, p_u32, p_u8};
 
     fluxor_rt::define_params! {
         Session;
@@ -638,6 +916,54 @@ mod params_def {
                 core::ptr::copy_nonoverlapping(d, s.origins.as_mut_ptr(), n);
                 s.origins_len = n;
             };
+
+        // What the instance holds (`Session::holds`): `hold` reads them.
+        21, max_nodes, u32, super::DEFAULTS[cap::C_NODES], range 1..=0x3FFF
+            => |s, d, len| {};
+        22, max_text, u32, super::DEFAULTS[cap::C_TEXT], max 65535
+            => |s, d, len| {};
+        23, max_ext, u32, super::DEFAULTS[cap::C_EXT], max 65534
+            => |s, d, len| {};
+        24, max_splits, u32, super::DEFAULTS[cap::C_SPLITS]
+            => |s, d, len| {};
+        25, max_flex, u32, super::DEFAULTS[cap::C_FLEX]
+            => |s, d, len| {};
+        26, max_floats, u32, super::DEFAULTS[cap::C_FLOATS]
+            => |s, d, len| {};
+        27, max_depth, u32, super::DEFAULTS[cap::C_DEPTH]
+            => |s, d, len| {};
+        28, max_ops, u32, super::DEFAULTS[cap::C_OPS]
+            => |s, d, len| {};
+        29, max_glyphs, u32, super::DEFAULTS[cap::C_GLYPHS], max 65535
+            => |s, d, len| {};
+        30, effect_entries, u32, super::DEFAULTS[cap::C_EFFECTS], max 254
+            => |s, d, len| {};
+        31, max_items, u32, super::DEFAULTS[cap::C_ITEMS], max 65535
+            => |s, d, len| {};
+        32, item_text, u32, super::DEFAULTS[cap::C_ITEM_TEXT], max 64
+            => |s, d, len| {};
+        33, text_fonts, u32, super::DEFAULTS[cap::C_FONTS], max 32
+            => |s, d, len| {};
+        34, max_shaped, u32, super::DEFAULTS[cap::C_SHAPED], max 65535
+            => |s, d, len| {};
+        35, max_images, u32, super::DEFAULTS[cap::C_IMAGES], max 4096
+            => |s, d, len| {};
+        36, image_side, u32, super::DEFAULTS[cap::C_IMAGE_SIDE], max 2048
+            => |s, d, len| {};
+        37, max_media, u32, super::DEFAULTS[cap::C_MEDIA], max 4
+            => |s, d, len| {};
+        38, doc_bytes, u32, super::DEFAULTS[cap::C_DOC_BYTES], range HEADER..=0xFF_FFFF
+            => |s, d, len| {};
+        39, image_bytes, u32, super::DEFAULTS[super::H_IMAGE_BYTES]
+            => |s, d, len| {};
+        40, item_bytes, u32, super::DEFAULTS[super::H_ITEM_BYTES]
+            => |s, d, len| {};
+        41, draw_bytes, u32, super::DEFAULTS[super::H_DRAW_BYTES]
+            => |s, d, len| {};
+        42, frame_device_w, u32, super::DEFAULTS[super::H_FRAME_W]
+            => |s, d, len| {};
+        43, pack_bytes, u32, super::DEFAULTS[super::H_PACK_BYTES]
+            => |s, d, len| {};
     }
 }
 
@@ -819,7 +1145,7 @@ fn finish_frame(s: &mut Session) {
 
 /// The document the session holds, parsed (one call for every reader).
 #[inline(never)]
-fn doc(b: &Arr<u8, DOC_BYTES>, n: usize) -> Result<document::Doc<'_>, document::Invalid> {
+fn doc(b: &Table<u8>, n: usize) -> Result<document::Doc<'_>, document::Invalid> {
     document::Doc::parse(&b[..n])
 }
 
@@ -886,7 +1212,7 @@ fn encode_draw(s: &mut Session) {
     } else {
         None
     };
-    let mut out = video_draw::Out::new(&mut d.buf.0);
+    let mut out = video_draw::Out::new(&mut d.buf);
     d.enc.frame(
         &mut out,
         s.dev_w as u16,
@@ -910,7 +1236,7 @@ fn encode_draw(s: &mut Session) {
         d.enc.reset();
         log(
             s,
-            b"[prism] a frame's draw stream is larger than the profile's draw_bytes",
+            b"[prism] a frame's draw list is longer than `draw_bytes`",
         );
     } else {
         d.len = out.len;
@@ -926,7 +1252,7 @@ fn encode_draw(s: &mut Session) {
 #[inline(never)]
 fn say_digest(s: &Session) {
     let d = unsafe { &*s.draw };
-    let h = document::fnv(&d.buf.0[..d.len]);
+    let h = document::fnv(&d.buf[..d.len]);
     let mut m = *b"[prism] frame digest=00000000 bytes=0000000000";
     for k in 0..8 {
         m[28 - k] = b"0123456789abcdef"[(h >> (k * 4)) as usize & 15];
@@ -960,7 +1286,7 @@ fn send_draw(s: &mut Session) -> bool {
     let mut moved = false;
     while d.sent < d.len {
         let n = (d.len - d.sent).min(CHUNK_BYTES);
-        let w = unsafe { (sys.channel_write)(s.draw_out, d.buf.0.as_ptr().add(d.sent), n) };
+        let w = unsafe { (sys.channel_write)(s.draw_out, d.buf.as_ptr().add(d.sent), n) };
         if w <= 0 {
             return moved;
         }
@@ -1011,9 +1337,11 @@ fn advance_frame(s: &mut Session) -> bool {
         // As many rows as the band holds in the frame's format: RGBA8
         // takes twice RGB565's bytes, so its bands are shorter when wide.
         let bpp = vr::bytes_per_pixel(s.format).unwrap_or(2) as i32;
-        let rows = BAND_ROWS
-            .min(s.end_row - s.next_row)
-            .min((BAND_BYTES as i32).checked_div(s.dev_w * bpp).unwrap_or(0));
+        let rows = BAND_ROWS.min(s.end_row - s.next_row).min(
+            (s.band.len() as i32 - REGION_HDR as i32)
+                .checked_div(s.dev_w * bpp)
+                .unwrap_or(0),
+        );
         if !s.renderer.is_null() {
             let r = unsafe { &mut *s.renderer };
             r.band(
@@ -1325,7 +1653,7 @@ fn read_images(s: &mut Session) {
                 target,
                 &[],
                 len,
-                STAGE_BYTES,
+                s.stage.len(),
                 body_from(sys, edits, &mut s.edit_left),
             );
         }
@@ -1333,7 +1661,7 @@ fn read_images(s: &mut Session) {
     if s.staged > 0 && !s.in_frame && s.making == MAKE_NONE {
         let n = s.staged;
         s.staged = 0;
-        fixed::put(&mut s.doc, 0, fixed::at(&s.stage, ..n));
+        fixed::put(&mut s.doc, 0, &s.stage[..n]);
         accept(s, n);
     }
 }
@@ -1624,10 +1952,22 @@ fn refused_profile(s: &Session) -> bool {
     }
     let needs = document::u32_at(b, document::H_NEEDS);
     let record = document::capacities(b);
-    let Err(why) = profile::admit(&ADMITS, b[document::H_PROFILE], needs, record) else {
+    let Some(holds) = s.holds.first_chunk() else {
         return false;
     };
-    let mut digits = [0u8; 12];
+    let Err(why) = profile::admit(&ADMITS, holds, b[document::H_PROFILE], needs, record) else {
+        return false;
+    };
+    if let profile::Refusal::Capacity(k, needs) = why {
+        short(
+            s,
+            b"the document needs",
+            profile::capacity_name(k),
+            needs,
+            holds[k],
+        );
+        return true;
+    }
     let mut m = Arr([0u8; 160]);
     let mut o = resource::Out::new(&mut m);
     o.put(b"[prism] the document needs `");
@@ -1638,17 +1978,7 @@ fn refused_profile(s: &Session) -> bool {
             o.put(profile::name(&ACTIVE));
             o.put(b"` profile lacks");
         }
-        profile::Refusal::Capacity(k, needs) => {
-            o.put(profile::capacity_name(k));
-            o.put(b"` ");
-            o.put(instance::decimal(
-                needs.min(i32::MAX as u32) as i32,
-                &mut digits,
-            ));
-            o.put(b"; this session holds ");
-            o.put(instance::decimal(ADMITS.holds[k] as i32, &mut digits));
-        }
-        profile::Refusal::Profile => {
+        _ => {
             o.put(b"profile: ");
             o.put(profile::name(&ACTIVE));
             o.put(b"` when compiled");
@@ -1789,7 +2119,7 @@ fn accept(s: &mut Session, n: usize) {
                             s.doc_len = n;
                             s.dirty = true;
                             // Its media elements, opened on `media`.
-                            s.nmedia = doc.media_count().min(MAX_MEDIA);
+                            s.nmedia = doc.media_count().min(s.media.len());
                             for k in 0..s.nmedia {
                                 let m = doc.media(k);
                                 s.media[k] = MediaEl {
@@ -2387,7 +2717,7 @@ fn build_tree(s: &mut Session) {
     };
     put(ax::write_node(&mut buf[len..], &root), &mut len);
     // Each node published: its id, or 0. Nodes come after their parents.
-    let mut ids = Arr([0u32; layout::MAX_NODES]);
+    s.ids.fill(0);
     let mut order = 0u16;
     for i in 0..s.tree.len() {
         let n = s.tree.node(i as u16);
@@ -2401,13 +2731,13 @@ fn build_tree(s: &mut Session) {
             // A heading, paragraph or list: by its place and role.
             0x4000_0000 | (i as u32) << 8 | n.role as u32
         };
-        ids[i] = id;
+        s.ids[i] = id;
         // Under the nearest published ancestor, else the root.
         let mut parent = 1;
         let mut p = s.tree.parent_of(i as u16);
         while p != layout::NONE {
-            if ids[p as usize] != 0 {
-                parent = ids[p as usize];
+            if s.ids[p as usize] != 0 {
+                parent = s.ids[p as usize];
                 break;
             }
             p = s.tree.parent_of(p);
@@ -3006,12 +3336,9 @@ fn read_video(s: &mut Session) {
             }
         };
         let (sw, sh) = (h.surface_w as usize, h.surface_h as usize);
-        let fits = h.format == vr::FORMAT_RGB565
-            && sw <= images::MAX_SIDE
-            && sh <= images::MAX_SIDE
-            && sw * sh * 2 <= VIDEO_BYTES;
+        let fits = h.format == vr::FORMAT_RGB565 && sw <= s.images.side() && sh <= s.images.side();
         let len = h.w as usize * h.h as usize * 2;
-        let mut row = [0u8; images::MAX_SIDE * 2];
+        let mut row = [0u8; ROW_BYTES];
         while s.video_fill < len {
             // A row at a time, placed at the region's position; one wider
             // than is held, which is passed over, in parts.
@@ -3166,8 +3493,13 @@ pub unsafe extern "C" fn module_new(
             paths: true,
             groups: [0; 3],
         };
+        s.holds = DEFAULTS;
         if !_params.is_null() && _params_len >= 4 && *_params == 0xFE && *_params.add(1) == 0x01 {
             params_def::parse_tlv(s, _params, _params_len);
+            hold(
+                &mut s.holds,
+                core::slice::from_raw_parts(_params, _params_len),
+            );
         } else {
             params_def::set_defaults(s);
         }
@@ -3226,6 +3558,9 @@ pub unsafe extern "C" fn module_new(
                 &raw mut (*s.draw).enc,
                 video_draw::Encoder::new(s.draw_limits),
             );
+        }
+        if !carve(s) {
+            return -12;
         }
         if s.draw_out < 0 && (s.pixels_out < 0 || !ACTIVE.rasterises) {
             log(
