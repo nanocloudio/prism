@@ -679,9 +679,10 @@ impl C {
     /// (`Pic::wrap`) of a square 12,288 px to the side from 1,024 px above
     /// and left of the border box's corner (user space: the box's px; the
     /// mask's default region past it is as far as a path's coordinates
-    /// reach, 2^20 fx) masked by the `<mask>`, which `svg.rs` draws as its
-    /// content alone (`box_mask`): its luminance, or by `mask-type` its
-    /// alpha, is the layer's. Its `mask-repeat`, `-position`, `-size`,
+    /// reach, 2^20 fx; a `<mask>` drawing past it is refused, so a box that
+    /// passes it loses nothing there) masked by the `<mask>`, which `svg.rs`
+    /// draws as its content alone (`box_mask`): its luminance, or by
+    /// `mask-type` its alpha, is the layer's. Its `mask-repeat`, `-position`, `-size`,
     /// `-origin` and `-clip` change nothing (the reference browser): what the box
     /// paints past its border box is masked by it too (`BG_CLIP` 3).
     fn mask_element(

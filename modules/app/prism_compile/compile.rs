@@ -907,8 +907,10 @@ pub struct C {
     /// The tier profile the image is compiled for (`profile.rs`): the
     /// session capacities it must fit.
     pub profile: Profile,
-    /// The graph states what the session holds (`set_capacities`).
-    stated: bool,
+    /// What the session the image is for holds of each capacity, where its
+    /// graph or its call says (`set_capacities`, `set_holds`; else no
+    /// bound): at most this and the profile's.
+    held: [u32; profile::CAPACITIES],
     /// The capabilities the document needs (`profile::CAP_*`), recorded in
     /// the image (`H_NEEDS`).
     pub needs: u32,
@@ -1214,7 +1216,7 @@ impl C {
         self.body_bg = None;
         self.body_bg_cond = false;
         self.profile = profile::INTERACTIVE;
-        self.stated = false;
+        self.held = [u32::MAX; profile::CAPACITIES];
         self.needs = 0;
         self.ops = vd::OPS_ALL;
         self.layer_depth = 0;
@@ -1263,8 +1265,29 @@ impl C {
                 self.dw(w);
                 self.dw(b"`: not a capacity and a figure its profile holds\n");
             }
-            self.stated = true;
+            self.held = profile::capacities(&self.profile);
         }
+    }
+
+    /// What the call says of the session the image is for
+    /// (`front_end.rs`, `HOLDS`): its capabilities, then what it holds of each
+    /// capacity.
+    pub fn set_holds(&mut self, v: &[u8]) {
+        let mut at = v
+            .chunks_exact(4)
+            .map(|w| w.try_into().map_or(0, u32::from_le_bytes));
+        self.profile.caps &= at.next().unwrap_or(0);
+        for (h, v) in self.held.iter_mut().zip(at) {
+            *h = v.min(*h);
+        }
+        profile::limit(&mut self.profile, &self.held);
+    }
+
+    /// Whether a figure of the profile the image is held to, `cap`, is the
+    /// session's own, below what its profile has.
+    fn sessions(&self, cap: u32) -> bool {
+        let own = profile::by_id(self.profile.id).map(|p| profile::capacities(&p));
+        own.is_some_and(|own| own.iter().zip(&self.held).any(|(&p, &h)| h == cap && h < p))
     }
 
     /// The `ops` param: the operations the draw consumer declares (its
@@ -1309,13 +1332,17 @@ impl C {
 
     /// Refuse what needs capability `cap`, which the profile lacks,
     /// naming both: "the `panel` profile lacks `tables`: it lays out no
-    /// tables".
+    /// tables"; or the session, where its profile has it.
     fn lacks(&mut self, pos: u32, cap: u32, what: &[u8]) {
         self.err(pos);
-        self.dw(b"the `");
-        let name = profile::name(&self.profile);
-        self.dw(name);
-        self.dm(msg!(b"` profile lacks `"));
+        if profile::by_id(self.profile.id).is_some_and(|p| p.has(cap)) {
+            self.dw(b"the session lacks `");
+        } else {
+            self.dw(b"the `");
+            let name = profile::name(&self.profile);
+            self.dw(name);
+            self.dm(msg!(b"` profile lacks `"));
+        }
         self.dw(profile::cap_name(cap));
         self.dw(b"`: ");
         self.dm(what);
@@ -1323,14 +1350,15 @@ impl C {
     }
 
     /// A refusal for exceeding the profile: `what` needs `need`; the
-    /// profile's session holds `cap`.
+    /// profile's session, or the one the image is for, holds `cap`.
     fn over_profile(&mut self, pos: u32, what: &[u8], need: u32, cap: usize) {
+        let cap = cap.min(u32::MAX as usize) as u32;
         self.bounded = true;
         self.err(pos);
         self.dm(what);
         self.dw(b" (");
         self.dnum(need);
-        if self.stated {
+        if self.sessions(cap) {
             self.dw(b"); the session holds ");
         } else {
             self.dw(b"); the `");
@@ -1338,7 +1366,7 @@ impl C {
             self.dw(name);
             self.dm(msg!(b"` profile holds "));
         }
-        self.dnum(cap.min(u32::MAX as usize) as u32);
+        self.dnum(cap);
         self.dw(b"\n");
     }
 
@@ -12436,24 +12464,21 @@ impl C {
         caps[C_MEDIA] = self.nmedia as u32;
         caps[C_DOC_BYTES] = total as u32;
         // What nothing above refuses with a place of its own.
-        if self.stated {
-            let held = profile::capacities(&self.profile);
-            for (k, &v) in caps.iter().enumerate() {
-                let most = *fixed::at(&held, k);
-                if v > most {
-                    self.err(at);
-                    self.dw(b"the document needs `");
-                    self.dw(profile::capacity_name(k));
-                    self.dw(b"` ");
-                    self.dnum(v);
-                    self.dw(b"; the session holds ");
-                    self.dnum(most);
-                    self.dw(b"\n");
-                }
+        for (k, &v) in caps.iter().enumerate() {
+            let most = *fixed::at(&self.held, k);
+            if v > most {
+                self.err(at);
+                self.dw(b"the document needs `");
+                self.dw(profile::capacity_name(k));
+                self.dw(b"` ");
+                self.dnum(v);
+                self.dw(b"; the session holds ");
+                self.dnum(most);
+                self.dw(b"\n");
             }
-            if self.errors > 0 {
-                return 0;
-            }
+        }
+        if self.errors > 0 {
+            return 0;
         }
         let h = &mut self.out[..HEADER];
         h.fill(0);

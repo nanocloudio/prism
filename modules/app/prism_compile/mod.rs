@@ -597,6 +597,18 @@ fn take_call(s: &mut State, sys: &SyscallTable) {
     s.serving = true;
     // The SVG front end's verdict on what this call compiles names it.
     s.d.front_id = id.0;
+    let holds = ex::meta_get(r.meta, front_end::HOLDS);
+    s.d.held = holds.is_some_and(|h| h.len() == s.d.holds.len());
+    if s.d.held {
+        crate::document::fixed::put(&mut s.d.holds, 0, holds.unwrap_or(&[]));
+    } else if holds.is_some() {
+        refuse(
+            s,
+            CODE_ERRORS,
+            b": the call's `holds` is not a session's capabilities and capacities",
+        );
+        return;
+    }
     if *target == *front_end::HTML {
         crate::document::fixed::put(&mut s.d.html, 0, body);
         s.d.html_len = n;

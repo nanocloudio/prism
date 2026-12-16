@@ -28,7 +28,7 @@ use super::abi::SyscallTable;
 use super::step_read::Got;
 use fluxor_sdk::crypto::sha256::Sha256;
 
-pub(crate) use super::{abi, document, media, messages, profile, shape};
+pub(crate) use super::{abi, document, front_end, media, messages, profile, shape};
 
 #[path = "compile.rs"]
 pub mod compile;
@@ -100,6 +100,10 @@ pub struct Driver {
     /// states them.
     pub capacities: [u8; MAX_CAPACITIES_PARAM],
     pub capacities_len: usize,
+    /// What the call in hand says of the session (`front_end::HOLDS`), as
+    /// it has them, where it does (`held`).
+    pub holds: [u8; front_end::HOLDS_BYTES],
+    pub held: bool,
     /// The `ops` param: the draw consumer's operations.
     pub ops: [u8; 256],
     pub ops_len: usize,
@@ -1407,6 +1411,9 @@ impl Driver {
                 &self.capacities,
                 ..self.capacities_len,
             ));
+            if self.held {
+                self.c.set_holds(&self.holds);
+            }
             let ops = self.ops;
             self.c
                 .set_ops(crate::document::fixed::at(&ops, ..self.ops_len));

@@ -47,7 +47,9 @@ document's figures pays for that document alone. A block that does not fit
 refuses the instance.
 
 Left unset, a figure is the target's default, whichever the variant: on a host
-a generous one, as the `interactive` column gives; on a microcontroller little
+a generous one: the `interactive` column's, and enough for a long list to fill a
+3840 × 2160 window with tiles (4096 nodes, 32 KiB of text, 512 records of a
+list). On a microcontroller it is little
 more than an empty document, so its graph states each. A graph with a document
 it builds states each figure once, as a param of its own, and passes it to the
 session and to the compiler (`capacities`), which refuses a document that
@@ -92,6 +94,15 @@ than the profile has is refused, with the place in the source:
 
 ```text
 page.html:6:1: error: the `panel` profile lacks `tables`: it lays out no tables
+```
+
+A session whose document is compiled while it runs says what it is with each
+request: its capabilities and what it holds of each capacity. The compiler then
+refuses what that session would, at its place, and the graph states no figure
+twice:
+
+```text
+page.html:9:3: error: a document draws more different gradients than its tree holds (1); the session holds 0
 ```
 
 The image then records the capabilities it needs, how much of each capacity it

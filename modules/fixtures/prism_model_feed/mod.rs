@@ -81,7 +81,15 @@ struct Feed {
     held: tables::Held<HELD>,
 }
 
-const HELD: usize = tables::bytes(&[], Model::item_bytes(&tables::HOLDS));
+/// What it holds: as many records as a session on a host whose graph does
+/// not say, or the panel profile's.
+static HOLDS: [u32; profile::CAPACITIES] = if cfg!(feature = "panel") {
+    profile::capacities(&profile::PANEL)
+} else {
+    profile::HOST
+};
+
+const HELD: usize = tables::bytes_of(&HOLDS, &[], Model::item_bytes(&HOLDS));
 
 const STATE_SIZE: usize = core::mem::size_of::<Feed>();
 fluxor_rt::module_facts! { state: Feed }
@@ -131,8 +139,8 @@ fn read_commands(s: &mut Feed) {
         }
         // The session asks for other records of a windowed list.
         if verb == model::MSG_WANT {
-            if let Some((list, first, _)) = model::decode_want(&arg[..(len as usize).min(16)]) {
-                if s.app.want(list, first) {
+            if let Some((list, first, n)) = model::decode_want(&arg[..(len as usize).min(16)]) {
+                if s.app.want(list, first, n) {
                     s.stale = true;
                 }
             }
@@ -286,7 +294,7 @@ pub unsafe extern "C" fn module_new(
         }
         ptr::write_bytes(state, 0, STATE_SIZE);
         let s = &mut *(state as *mut Feed);
-        let mut b = s.held.block();
+        let mut b = s.held.block_of(&HOLDS);
         s.model.carve(&mut b);
         if !b.whole() {
             return -4;

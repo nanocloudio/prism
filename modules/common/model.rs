@@ -41,6 +41,12 @@
 //! |---|---|
 //! | `model.want` | `[key u32][first u32][count u16]`: hold records `first..first + count` |
 //!
+//! The session asks for as many records as the window it has, whichever the
+//! application chose, so each side may hold its own number; where more are
+//! in view than that, for as many as it holds, the first in view first. An
+//! application that holds fewer than `count` sends those it can from
+//! `first`.
+//!
 //! The session also says what device pixel ratio it draws at, when it
 //! changes, so an application can send its images (`images.rs`) at the
 //! resolution that needs:
@@ -61,15 +67,16 @@
 //! # Bounds
 //!
 //! The contract is bounded on every tier, so a panel can state
-//! what it holds and a producer can size to it. Per session, by profile
-//! (`profile.rs`; a producer built in the same variant agrees):
+//! what it holds and a producer can size to it. By profile (`profile.rs`);
+//! of a list's records and a field's text a session holds what its
+//! `max_items` and `item_text` say, and drops what is past them:
 //!
 //! | Bound | panel | interactive |
 //! |---|---|---|
 //! | Named values (`MAX_VALUES`) | 32 | 32 |
 //! | A value's text (`VALUE_TEXT`) | 64 bytes | 64 bytes |
 //! | Lists (`MAX_LISTS`) | 4 | 4 |
-//! | Records held a list (`MAX_ITEMS`; longer lists are windows) | 32 | 64 |
+//! | Records sent of a list (`MAX_ITEMS`; longer lists are windows) | 32 | 64 |
 //! | Text fields a record (`MAX_FIELDS`) | 2 | 2 |
 //! | A field's text (`ITEM_TEXT`) | 24 bytes | 64 bytes |
 //! | A message's payload (`MAX_PAYLOAD`) | 7 + `ITEM_TEXT` | 7 + `ITEM_TEXT` |
@@ -152,7 +159,8 @@ pub const VALUE_TEXT: usize = 64;
 pub const MAX_LISTS: usize = 4;
 pub const MAX_FIELDS: usize = 2;
 /// Most records of a list an application sends at a time (a longer list
-/// goes as a window of it): what a session of its build's profile holds.
+/// goes as a window of it) until a `model.want` asks for more: what its
+/// build's profile holds. A session may hold more (`max_items`).
 pub const MAX_ITEMS: usize = tier::ACTIVE.max_items;
 /// Most bytes of text one item's field is sent as.
 pub const ITEM_TEXT: usize = 64;

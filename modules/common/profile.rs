@@ -501,6 +501,25 @@ pub const fn capacities(p: &Profile) -> [u32; CAPACITIES] {
     c
 }
 
+/// What a session on a host (Linux, the browser) holds where its graph does
+/// not say, whichever its variant: what `INTERACTIVE` admits, and of what a
+/// list in view takes enough for a 3840 x 2160 surface full of tiles.
+pub const HOST: [u32; CAPACITIES] = {
+    let mut c = capacities(&INTERACTIVE);
+    c[C_NODES] = 4096;
+    c[C_TEXT] = 32 * 1024;
+    c[C_EXT] = 4096;
+    // Every node.
+    c[C_SPLITS] = 4096;
+    c[C_FLEX] = 512;
+    c[C_FLOATS] = 64;
+    c[C_OPS] = 8192;
+    c[C_GLYPHS] = 32 * 1024;
+    c[C_ITEMS] = 512;
+    c[C_SHAPED] = 32 * 1024;
+    c
+};
+
 /// Give `p` the figure `v` of capacity `C_*`, if it is one a graph states
 /// and at most what `p` holds.
 pub fn state(p: &mut Profile, k: usize, v: u32) -> bool {
@@ -531,6 +550,14 @@ pub fn state(p: &mut Profile, k: usize, v: u32) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Give `p` at most the figures `holds` of every capacity a graph states.
+pub fn limit(p: &mut Profile, holds: &[u32; CAPACITIES]) {
+    for (k, &v) in holds.iter().enumerate() {
+        // One `p` holds no more of already is left as it is.
+        state(p, k, v);
+    }
 }
 
 /// Why a session refuses an image.

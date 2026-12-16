@@ -11,6 +11,14 @@
 //! | `document.style` | CSS | an author stylesheet after the document's own |
 //! | `document.html` | HTML | the document's text in place of its file |
 //!
+//! A request may say what the session that will draw the image is, in the
+//! field [`HOLDS`]: little-endian u32s, its capabilities (`profile::CAP_*`)
+//! and then what it holds of each capacity (`profile::C_*`, every one, in
+//! that order). The compiler then refuses, at its place in the source, a
+//! document that needs more. The session checks the image all the same.
+//! Without the field the document is held to the compiler's `profile` and
+//! `capacities` params alone.
+//!
 //! The answer's `outcome` says how it went, its `error` field (the
 //! loader's key, `resource.rs`) which bound or failure it was, and its body
 //! is the image or the diagnostics, `content-length` bytes:
@@ -20,6 +28,7 @@
 //! | `OK` | | the document image, `content-type` [`IMAGE_TYPE`] ([`PATHS_TYPE`] for `emit: paths`) |
 //! | `FAILED` | `invalid` | the document's errors, `file:line:col: error: ...` lines ([`TEXT_TYPE`]) |
 //! | `NOT_FOUND` | `not_found` | the file that cannot be read |
+//! | `FAILED` | `invalid` | a [`HOLDS`] field of another length |
 //! | `TOO_LARGE` | `too_large` | the document's text is larger than the compiler holds, or the request is |
 //! | `TOO_LARGE` | `budget` | the compile ran out of its step budget |
 //! | `REFUSED` | `unsupported` | none: a target the compiler does not serve |
@@ -41,6 +50,11 @@
 pub const OPEN: &[u8] = b"document.open";
 pub const STYLE: &[u8] = b"document.style";
 pub const HTML: &[u8] = b"document.html";
+
+/// The request field that says what the session is: `HOLDS_BYTES` of it.
+pub const HOLDS: &[u8] = b"holds";
+/// A u32 for the capabilities and one for each capacity.
+pub const HOLDS_BYTES: usize = 4 * (1 + 21);
 
 /// A document image (`document.rs`). Prism's format, so a Prism-scoped
 /// type; its version is in its header, which the reader checks.

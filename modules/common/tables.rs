@@ -191,7 +191,12 @@ pub static HOLDS: [u32; CAPACITIES] = capacities(&ACTIVE);
 /// Bytes of the block such a module carves: tables of `each` bytes for one
 /// of each capacity, and `more` that no one capacity scales.
 pub const fn bytes(each: &[[u32; CAPACITIES]], more: usize) -> usize {
-    let (holds, mut n, mut p) = (capacities(&ACTIVE), PADS + more, 0);
+    bytes_of(&capacities(&ACTIVE), each, more)
+}
+
+/// As `bytes`, for a module that holds `holds` of each.
+pub const fn bytes_of(holds: &[u32; CAPACITIES], each: &[[u32; CAPACITIES]], more: usize) -> usize {
+    let (mut n, mut p) = (PADS + more, 0);
     while p < each.len() {
         let mut k = 0;
         while k < CAPACITIES {
@@ -217,6 +222,16 @@ impl<const N: usize> Held<N> {
     /// tables taken from it: in the module's state, as `module_new` runs.
     pub unsafe fn block(&mut self) -> Block<'static> {
         // SAFETY: the caller's.
-        unsafe { Block::new(self.0.as_mut_ptr(), N, &HOLDS) }
+        unsafe { self.block_of(&HOLDS) }
+    }
+
+    /// As `block`, for tables of as many entries as `holds` says
+    /// (`bytes_of`).
+    ///
+    /// # Safety
+    /// As `block`'s.
+    pub unsafe fn block_of<'a>(&mut self, holds: &'a [u32; CAPACITIES]) -> Block<'a> {
+        // SAFETY: the caller's.
+        unsafe { Block::new(self.0.as_mut_ptr(), N, holds) }
     }
 }

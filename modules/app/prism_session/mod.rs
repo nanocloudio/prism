@@ -120,6 +120,8 @@ const CALL_REC: usize = if LIVE {
 } else {
     0
 };
+// A call says this many figures of the session.
+const _: () = assert!(front_end::HOLDS_BYTES == 4 * (1 + cap::CAPACITIES));
 /// The edits on `style`, FMP messages named as the calls they become.
 const EDIT_STYLE: u32 = fnv1a32(front_end::STYLE);
 const EDIT_HTML: u32 = fnv1a32(front_end::HTML);
@@ -735,7 +737,7 @@ const DEFAULTS: [u32; HELD] = {
         r[cap::C_DOC_BYTES] = 1024;
         r
     } else {
-        cap::capacities(&cap::INTERACTIVE)
+        cap::HOST
     };
     record[cap::C_STOPS] = built[cap::C_STOPS];
     record[cap::C_FACES] = built[cap::C_FACES];
@@ -1721,12 +1723,21 @@ fn read_images(s: &mut Session) {
             let mut id = [0u8; abi::contracts::exchange::ID_LEN];
             fixed::put(&mut id, 0, &s.calls.to_le_bytes());
             s.edit_left = len;
+            // What this session is, so the compiler refuses what it would.
+            let mut meta = [0u8; front_end::HOLDS_BYTES + 16];
+            let mut w = abi::contracts::exchange::MetaWriter::new(&mut meta);
+            w.begin(front_end::HOLDS);
+            for v in core::iter::once(&ACTIVE.caps).chain(&s.holds[..cap::CAPACITIES]) {
+                w.push(&v.to_le_bytes());
+            }
+            w.end();
+            let n = w.finish().unwrap_or(0);
             s.call.ask(
                 sys,
                 req,
                 id,
                 target,
-                &[],
+                fixed::at(&meta, ..n),
                 len,
                 s.stage.len(),
                 body_from(sys, edits, &mut s.edit_left),

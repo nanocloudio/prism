@@ -464,10 +464,12 @@ impl Composing {
 }
 
 /// The records each windowed list in view needs that the model does not
-/// hold (`model.rs`, Windows), as a `model.want`: `(list, first, count)`,
-/// a window of as many records as it holds, with the ones in view in its
-/// middle, so a little scrolling needs no other; then how many are in
-/// view, which may be more than it holds. Call after `compose`.
+/// hold (`model.rs`, Windows), as a `model.want`: `(list, first, count)`;
+/// then how many are in view, which may be more than it holds. A window is
+/// as long as the one held, which is what the application sends, with the
+/// records in view in its middle, so a little scrolling needs no other; one
+/// too short for them is asked for as long as the model holds and from the
+/// first in view, as an application may send fewer. Call after `compose`.
 pub fn wants(t: &Tree, model: &Model, mut f: impl FnMut(u32, usize, usize, usize)) {
     t.windows_in_view(|list, total, first, count| {
         if count == 0 {
@@ -477,11 +479,21 @@ pub fn wants(t: &Tree, model: &Model, mut f: impl FnMut(u32, usize, usize, usize
         if first >= held && first + count <= held + n {
             return;
         }
-        let size = model.max_items().min(total);
-        let slack = size.saturating_sub(count) / 2;
-        let start = first.saturating_sub(slack).min(total - size);
+        let (start, size) = window(model, (first, count), n, total);
         f(list, start, size, count);
     });
+}
+
+/// The window to ask for where records `first..first + count` of `total`
+/// are in view and `n` are held (`wants`): its first record, and how many.
+#[inline(never)]
+fn window(model: &Model, (first, count): (usize, usize), n: usize, total: usize) -> (usize, usize) {
+    let (size, slack) = match n.checked_sub(count) {
+        Some(over) => (n, over / 2),
+        None => (model.max_items(), 0),
+    };
+    let size = size.min(total);
+    (first.saturating_sub(slack).min(total - size), size)
 }
 
 /// Instantiate node `i` under `parent`; its children are `walk`'s.

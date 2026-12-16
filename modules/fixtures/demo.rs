@@ -242,10 +242,11 @@ pub struct Demo {
     pub game: i32,
     /// How many albums the library has: the twelve, repeated as needed
     /// (lists past the stand-in's twelve exercise windowing). Past what a
-    /// model holds it is sent as a window from album `window`, which the
-    /// session's `model.want` moves.
+    /// model holds it is sent as a window of `held` from album `window`,
+    /// which the session's `model.want` sets.
     pub albums: usize,
     pub window: usize,
+    pub held: usize,
 }
 
 impl Default for Demo {
@@ -259,6 +260,7 @@ impl Default for Demo {
             game: -1,
             albums: ALBUM_COUNT,
             window: 0,
+            held: MAX_ITEMS,
         }
     }
 }
@@ -288,11 +290,12 @@ impl Demo {
             md.set_item(m::GAMES, i, m::FIELD_SYSTEM, SYSTEMS.get(i));
         }
         // A library past what the model holds goes as a window of it.
-        let (first, held) = if self.albums > MAX_ITEMS {
-            let first = self.window.min(self.albums - MAX_ITEMS);
+        let held = self.held.min(md.max_items());
+        let (first, held) = if self.albums > held {
+            let first = self.window.min(self.albums - held);
             md.set_total(m::ALBUMS, self.albums);
             md.set_window(m::ALBUMS, first);
-            (first, MAX_ITEMS)
+            (first, held)
         } else {
             (0, self.albums)
         };
@@ -339,13 +342,13 @@ impl Demo {
         md.commit();
     }
 
-    /// The session's `model.want`: hold list `list` from record `first`.
-    /// Returns whether the window moved.
-    pub fn want(&mut self, list: u32, first: usize) -> bool {
-        if list != m::ALBUMS || self.albums <= MAX_ITEMS || first == self.window {
+    /// The session's `model.want`: hold `n` records of list `list` from
+    /// record `first`. Returns whether the window changed.
+    pub fn want(&mut self, list: u32, first: usize, n: usize) -> bool {
+        if list != m::ALBUMS || self.albums <= self.held || (first, n) == (self.window, self.held) {
             return false;
         }
-        self.window = first;
+        (self.window, self.held) = (first, n);
         true
     }
 

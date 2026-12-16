@@ -31,6 +31,10 @@ opt_level = "z"
 # profile, the tier profile the image is compiled for (`panel` or
 # `interactive`, default `interactive`; modules/common/profile.rs): the
 # image must fit that profile's session capacities, and records it.
+# capacities, what the session the image is for holds where that is less
+# (`<name>=<figure>`, comma-separated, named as the session's params); a
+# session that asks while it runs says so in its calls
+# (modules/common/front_end.rs).
 # ua_generic, the user agent's settings for generic families:
 # comma-separated `<generic>[+<generic>...]=<sha256>[+<sha256>...]`, each
 # a CSS generic family (`serif`, `sans-serif`, `monospace`, ...) or `default` (the

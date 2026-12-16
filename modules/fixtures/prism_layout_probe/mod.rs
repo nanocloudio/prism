@@ -60,7 +60,7 @@ use text_out::Out;
 
 /// Largest document image the probe reads.
 const DOC_BYTES: usize = profile::INTERACTIVE.doc_bytes;
-const OUT_BYTES: usize = 16 * 1024;
+const OUT_BYTES: usize = 256 * 1024;
 const MAX_DEPTH: usize = 32;
 
 fluxor_rt::name_table!(
@@ -110,9 +110,18 @@ struct Probe {
     held: tables::Held<HELD>,
 }
 
-const HELD: usize = tables::bytes(
+/// What it holds of each capacity: as a session on a host whose graph does
+/// not say, or the panel profile's.
+static HOLDS: [u32; profile::CAPACITIES] = if cfg!(feature = "panel") {
+    profile::capacities(&profile::PANEL)
+} else {
+    profile::HOST
+};
+
+const HELD: usize = tables::bytes_of(
+    &HOLDS,
     &[Tree::EACH, layout::Work::EACH],
-    model::Model::item_bytes(&tables::HOLDS),
+    model::Model::item_bytes(&HOLDS),
 );
 
 const STATE_SIZE: usize = core::mem::size_of::<Probe>();
@@ -289,8 +298,8 @@ fn render(s: &mut Probe) {
                 &mut ui,
             );
             let mut moved = false;
-            instance::wants(&s.tree, &s.model, |list, first, _, _| {
-                moved |= app.want(list, first);
+            instance::wants(&s.tree, &s.model, |list, first, n, _| {
+                moved |= app.want(list, first, n);
             });
             if !moved {
                 break;
@@ -349,7 +358,7 @@ pub unsafe extern "C" fn module_new(
         }
         ptr::write_bytes(state, 0, STATE_SIZE);
         let s = &mut *(state as *mut Probe);
-        let mut b = s.held.block();
+        let mut b = s.held.block_of(&HOLDS);
         s.tree.carve(&mut b);
         s.work.carve(&mut b);
         s.model.carve(&mut b);
