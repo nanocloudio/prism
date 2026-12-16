@@ -61,7 +61,7 @@ mode                = "strict"
 [[ci.hygiene.allow_crate_root]]
 files = ["modules/common/shape.rs"]
 lints = ["unexpected_cfgs"]
-reason = """The panel build compiles the complex shapers out with `feature = "panel"`; prism_compile, prism_html5lib and prism_parsing mount shape.rs and have no panel variant to declare the feature."""
+reason = """The complex shapers are built under `feature = "shaping"`; prism_html5lib and prism_parsing mount shape.rs for its character classes, shape nothing and have no variant to declare the feature."""
 
 [[ci.hygiene.allow_crate_root]]
 files = ["modules/common/anim.rs", "modules/common/inline.rs", "modules/common/layout.rs", "modules/common/video_draw.rs", "modules/app/prism_session/mod.rs"]

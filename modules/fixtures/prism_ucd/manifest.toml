@@ -6,12 +6,18 @@ hardware_targets = ["bcm2712", "linux"]
 # oracle runs the default.
 [[variant]]
 name = "interactive"
-features = []
+features = [
+    "tables", "compiles", "animations", "shaping", "nested", "embed", "paged",
+    "raster", "access", "fallback", "float_wrap", "bidi_layout", "snap",
+    "align_last", "raise", "groups", "smil", "foreign", "run_pictures",
+    "wavy", "relief", "vp_edges", "root_edges", "hit_shapes", "item_text",
+    "compact",
+]
 default = true
 
 [[variant]]
 name = "panel"
-features = ["panel"]
+features = []
 
 # The Unicode text oracle: holds Prism's line break rule
 # (`modules/common/inline.rs`,

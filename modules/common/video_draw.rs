@@ -239,7 +239,7 @@ pub struct Encoder {
     around: [u8; 3],
     /// The frame's time on the document timeline (`DrawList::now`), what
     /// pictures' SMIL animations are drawn at.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "smil")]
     now: i64,
 }
 
@@ -303,7 +303,7 @@ impl Encoder {
             restarts: 0,
             layers_refused: false,
             around: [0; 3],
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "smil")]
             now: 0,
         }
     }
@@ -427,7 +427,7 @@ impl Encoder {
         pics: Pictures,
         packs: &Packs,
     ) {
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "smil")]
         {
             self.now = list.now;
         }
@@ -473,7 +473,7 @@ impl Encoder {
         let mut depth = 0;
         // A mask's group (bit per depth), and a mask just closed: the
         // group it masks opens at its level, with no record between.
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "groups")]
         let (mut masks, mut masked) = (0u32, false);
         while i < ops.len() {
             match ops[i] {
@@ -487,9 +487,9 @@ impl Encoder {
                     let d = depth.min(MAX_GROUPS);
                     let layers = at(&open.0, ..d).iter().filter(|l| **l).count() as u8;
                     // A mask, which the group after it uses.
-                    #[cfg(not(feature = "panel"))]
+                    #[cfg(feature = "groups")]
                     let mask = kind > FX_SAVE;
-                    #[cfg(feature = "panel")]
+                    #[cfg(not(feature = "groups"))]
                     let mask = false;
                     // A layer the consumer cannot hold is not sent: a
                     // transparent one draws nothing anyway; any other is
@@ -510,9 +510,9 @@ impl Encoder {
                     // none (the compiler refuses that nesting).
                     if depth < MAX_GROUPS {
                         open[depth] = layer;
-                        #[cfg(not(feature = "panel"))]
+                        #[cfg(feature = "groups")]
                         let again = core::mem::take(&mut masked);
-                        #[cfg(feature = "panel")]
+                        #[cfg(not(feature = "groups"))]
                         let again = false;
                         if !again {
                             out.put(&vd::Record::Save);
@@ -523,13 +523,13 @@ impl Encoder {
                                 bounds: rect(r.intersect(clip)),
                                 alpha,
                                 // `FX_MASK` (alpha), `FX_MASK_LUM`.
-                                #[cfg(not(feature = "panel"))]
+                                #[cfg(feature = "groups")]
                                 kind: kind.saturating_sub(1),
-                                #[cfg(feature = "panel")]
+                                #[cfg(not(feature = "groups"))]
                                 kind: vd::LAYER_GROUP,
                             });
                         }
-                        #[cfg(not(feature = "panel"))]
+                        #[cfg(feature = "groups")]
                         if mask {
                             masks |= 1 << depth;
                         }
@@ -586,7 +586,7 @@ impl Encoder {
                 }
                 Op::End => {
                     depth = depth.saturating_sub(1);
-                    #[cfg(not(feature = "panel"))]
+                    #[cfg(feature = "groups")]
                     if masks >> depth & 1 != 0 {
                         // Its level stays for the group it masks.
                         masks &= !(1 << depth);
@@ -1140,9 +1140,9 @@ impl Encoder {
                     out.put(&vd::Record::Save);
                     out.put(&vd::Record::Transform(transform));
                     // Its records, and its animated slots after them.
-                    #[cfg(not(feature = "panel"))]
+                    #[cfg(feature = "smil")]
                     let w = prog.width.max(0) as usize;
-                    #[cfg(not(feature = "panel"))]
+                    #[cfg(feature = "smil")]
                     let (recs, tab) = match (prog.path.get(..w), prog.path.get(w..)) {
                         (Some(a), Some(b))
                             if super::anim::ON && prog.flags & super::document::VS_SMIL != 0 =>
@@ -1151,9 +1151,9 @@ impl Encoder {
                         }
                         _ => (prog.path, &[][..]),
                     };
-                    #[cfg(not(feature = "panel"))]
+                    #[cfg(feature = "smil")]
                     self.program(out, recs, first, live.then_some(color), tab);
-                    #[cfg(feature = "panel")]
+                    #[cfg(not(feature = "smil"))]
                     self.program(out, prog.path, first, live.then_some(color));
                     out.put(&vd::Record::Restore);
                 });
@@ -1235,7 +1235,7 @@ impl Encoder {
         b: &[u8],
         first: usize,
         color: Option<Rgba>,
-        #[cfg(not(feature = "panel"))] tab: &[u8],
+        #[cfg(feature = "smil")] tab: &[u8],
     ) {
         let mut at = 0;
         let mut rec = [0u8; 4 + vd::PAINT_FIXED + PAINT_STOPS * vd::PAINT_STOP];
@@ -1263,7 +1263,7 @@ impl Encoder {
             if let Some(c) = color.filter(|_| at == 0 && h[0] == vd::KIND_CURRENT_COLOR && n == 8) {
                 put(d, 4, &colour(c));
             }
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "smil")]
             if !tab.is_empty() {
                 super::anim::smil(tab, at, d, self.now);
             }
@@ -1366,12 +1366,12 @@ impl Encoder {
             } => {
                 #[allow(
                     unused_mut,
-                    reason = "a pattern paint's image is named by its resource for the frame off the panel only"
+                    reason = "a pattern paint's image is named by its resource for the frame with `raster` only"
                 )]
                 let mut p = *list.paint(paint);
                 // A pattern (a raster background, `layout.rs`): its image's
                 // key becomes the resource defined for it this frame.
-                #[cfg(not(feature = "panel"))]
+                #[cfg(feature = "raster")]
                 if p.kind == vd::PAINT_PATTERN {
                     let key = p.geo[0] as u32;
                     let Some(img) = images.get(key) else {
@@ -2041,7 +2041,7 @@ pub fn put_paint(out: &mut Out, p: &PaintDef, ox: i32, oy: i32) {
             start: g[2],
             end: g[3],
         },
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "raster")]
         vd::PAINT_PATTERN => vd::Geometry::Pattern {
             res: g[0] as u16,
             filter: g[1] as u8,

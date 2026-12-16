@@ -17,16 +17,16 @@ use super::draw::fixed::{at, at_mut, quot};
 use super::draw::{floor_rem, Arr, Rect, Rgba, FX};
 use super::fonts::{Fonts, MAX_FACES as FACES};
 use super::interact::{settle, Interaction};
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "snap")]
 use super::layout::SNAP0;
 use super::layout::{
     Align, Ext, Kind, Node, Position, Size, TextAlign, Tree, Unbroken, WhiteSpace, Windows, Work,
     NONE, PE_AUTO, PE_INHERIT, PE_NONE,
 };
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "item_text")]
 use super::model::utf8_prefix;
 use super::model::Model;
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "item_text")]
 use super::profile::C_ITEM_TEXT;
 use super::shape::Face;
 
@@ -201,7 +201,7 @@ pub fn build(
 ) {
     t.clear();
     tl.begin();
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "smil")]
     {
         t.now = tl.now;
     }
@@ -382,9 +382,9 @@ pub struct Composing {
     pass: u8,
     /// Each scrolled container's anchor in the tree as last laid out
     /// (`snap.rs`): where it is kept after this layout.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     anchors: super::layout::Anchors,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     glide: u16,
 }
 
@@ -412,9 +412,9 @@ impl Composing {
             width,
             height,
             pass: 0,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "snap")]
             anchors: super::layout::Anchors::select(t),
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "snap")]
             glide: NONE,
         }
     }
@@ -431,7 +431,7 @@ impl Composing {
             &mut ui.time,
         );
         // Offsets the model sets by `data-scroll` names, where it changed.
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "snap")]
         if self.pass == 0 {
             self.glide = ui
                 .bound
@@ -442,19 +442,19 @@ impl Composing {
     /// Lay the tree out: the node to ring with focus once composed, `None`
     /// while a windowed list needs it built again.
     pub fn layout(&mut self, t: &mut Tree, wk: &mut Work, ui: &mut Interaction) -> Option<u16> {
-        #[allow(unused_mut, reason = "a panel keeps no scroll anchors")]
+        #[allow(unused_mut, reason = "no scroll anchors without `snap`")]
         let mut ring = settle(t, wk, self.bounds, ui);
         self.pass += 1;
         if t.want_windows(&mut ui.windows) && self.pass < 3 {
             return None;
         }
         // Content that moved above an anchor moves its container with it.
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "snap")]
         if self.anchors.adjust(t, &mut ui.scrolls) {
             ring = settle(t, wk, self.bounds, ui);
         }
         // A smooth scroll still on its way wants the next tick.
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "snap")]
         if self.glide != NONE {
             ui.time.active = true;
             ui.time.animated(self.glide);
@@ -564,13 +564,13 @@ fn visit(
     // The last row setting `background-image`: its gradient is the box's.
     let mut grad = None;
     // And `mask-image`'s (a row of its own, `GK_MASK`).
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "groups")]
     let mut mask = None;
     let mut fx = EFFECT0;
     // Its timed rows that apply (`anim.rs`).
     let mut timed = Arr([0u16; TIMED]);
     let mut nt = 0;
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     let mut snap = SNAP0;
     for r in first..first + n[N_ROW_COUNT] as usize {
         let cond = doc.read_row(r, row);
@@ -593,7 +593,7 @@ fn visit(
             fx.m = EFFECT0.m;
         }
         if row.mask & M_GRADIENT != 0 {
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "groups")]
             if row.grad_geo.kind & GK_MASK != 0 {
                 mask = Some(r);
                 continue;
@@ -603,7 +603,7 @@ fn visit(
         if row.mask & M_DECOR != 0 {
             t.decoration(&mut ext, &row.decor);
         }
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "snap")]
         if row.mask & M_SNAP != 0 {
             if row.snap_align != KEEP {
                 snap.align = row.snap_align;
@@ -668,7 +668,7 @@ fn visit(
         doc.read_row(r, row);
         ext.grad = t.gradient(row.grad_geo, at(&row.grad, ..row.grad_n as usize));
     }
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "groups")]
     if let Some(r) = mask {
         doc.read_row(r, row);
         ext.mask = t.gradient(row.grad_geo, at(&row.grad, ..row.grad_n as usize));
@@ -685,14 +685,14 @@ fn visit(
     if fx.clip_kind != CP_NONE {
         ext.cp = t.clip_shape((fx.clip_kind, fx.clip.map(size)));
     }
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     {
         ext.snap = t.snap_entry(snap);
     }
     if fx.set & EF_TRANSFORM != 0 && fx.m != EFFECT0.m {
         ext.xf = t.transform(fx.m, [size(fx.origin[0]), size(fx.origin[1])]);
     }
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     {
         out.src = i as u32 | (env.index as u32) << 16;
     }
@@ -724,11 +724,11 @@ fn visit(
         out.nat_h = h;
         // A picture SMIL animates is redrawn while its animations change
         // (`document::VS_SMIL`).
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "smil")]
         let v = doc.pictures().v;
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "smil")]
         let (first, count) = v.shapes(id as usize);
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "smil")]
         if let Some(sh) = count
             .checked_sub(1)
             .and_then(|l| v.shape(first + l))
@@ -782,7 +782,7 @@ fn visit(
                     .item(env.list, env.index.max(0) as usize, src as usize);
                 // As much as the document was admitted for, where a model
                 // holds more.
-                #[cfg(not(feature = "panel"))]
+                #[cfg(feature = "item_text")]
                 let s = at(s, ..utf8_prefix(s, doc.capacity(C_ITEM_TEXT) as usize));
                 t.text_node(parent, out, s)
             }
@@ -827,7 +827,7 @@ fn viewport_units(s: &mut Style, w: i32, h: i32) {
     for z in &mut s.offset {
         vp_sz(z, wh);
     }
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "vp_edges")]
     for v in s.pad.v.iter_mut().chain(&mut s.margin.v) {
         let u = v.wrapping_sub(VP_EDGE) as u32;
         if u < 4 << 26 {
@@ -987,7 +987,7 @@ fn apply(n: &mut Node, x: &mut Ext, s: &Style) -> bool {
     }
     if m & M_FLOAT != 0 {
         // A table cell's `vertical-align` rides in the top bits.
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "tables")]
         {
             x.valign = s.float_clear >> 6;
         }
@@ -998,7 +998,7 @@ fn apply(n: &mut Node, x: &mut Ext, s: &Style) -> bool {
             x.clear = s.float_clear >> 2 & 3;
         }
     }
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "raise")]
     if m & M_RAISE != 0 {
         x.raise = s.raise;
     }
@@ -1039,15 +1039,15 @@ fn apply(n: &mut Node, x: &mut Ext, s: &Style) -> bool {
     }
     if m & M_TEXT != 0 {
         // Not where only `text-align-last` is set (`TA_KEEP`).
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "align_last")]
         let align = s.text & TX_ALIGN != 0 && s.text_align & TA_KEEP == 0;
-        #[cfg(feature = "panel")]
+        #[cfg(not(feature = "align_last"))]
         let align = s.text & TX_ALIGN != 0;
         if align {
             // Its side; `text-align-last` rides in the bits above.
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "align_last")]
             let side = s.text_align & 3;
-            #[cfg(feature = "panel")]
+            #[cfg(not(feature = "align_last"))]
             let side = s.text_align & !TA_RTL;
             n.text_align = match side {
                 TA_CENTER => TextAlign::Center,
@@ -1057,7 +1057,7 @@ fn apply(n: &mut Node, x: &mut Ext, s: &Style) -> bool {
             };
             n.dir = (s.text_align & TA_RTL != 0) as u8;
         }
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "align_last")]
         if s.text & TX_LAST != 0 {
             n.align_last = s.text_align >> TAL_SHIFT & 7;
         }

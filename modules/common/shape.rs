@@ -25,13 +25,13 @@
 //! them.
 //!
 //! The complex shapers (Arabic, Indic, the Universal Shaping Engine) are in
-//! `shapers.rs`, with their character tables (`shape_data.rs`); the panel
-//! profile builds without them, and its compiler refuses text in the
-//! scripts they shape.
+//! `shapers.rs`, with their character tables (`shape_data.rs`); a
+//! build without `shaping` has none of them, and the compiler refuses it
+//! text in the scripts they shape.
 
 #![allow(
     unexpected_cfgs,
-    reason = "`panel` is prism_session's feature; the other modules that mount shape.rs do not declare it"
+    reason = "`shaping` is a feature of the modules that shape; the others that mount shape.rs do not declare it"
 )]
 
 use super::abi::contracts::glyph_pack as gp;
@@ -55,17 +55,17 @@ pub mod fixed;
 use fixed::Arr;
 
 /// The complex shapers' character tables, generated.
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "shaping")]
 #[path = "shape_data.rs"]
 mod data;
 
 /// The Arabic, Indic and USE shapers.
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "shaping")]
 #[path = "shapers.rs"]
 mod shapers;
 
 /// Whether this build has the complex shapers.
-pub const COMPLEX: bool = cfg!(not(feature = "panel"));
+pub const COMPLEX: bool = cfg!(feature = "shaping");
 
 // --- Reading ------------------------------------------------------------
 
@@ -727,7 +727,7 @@ impl Glyph {
     fn is_zwj(&self) -> bool {
         self.uflags & U_ZWJ != 0
     }
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "shaping")]
     fn unicode_mark(&self) -> bool {
         matches!(self.gc, GC_MC | GC_ME | GC_MN)
     }
@@ -948,14 +948,14 @@ const GC_MC: u8 = 10;
 const GC_ME: u8 = 11;
 const GC_MN: u8 = 12;
 const GC_ND: u8 = 13;
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "shaping")]
 const GC_SO: u8 = 26;
 
 /// `cp`'s General_Category and modified combining class, and the complex
 /// shapers' table row: from `shape_data.rs` for its blocks; elsewhere the
 /// combining marks are `Mn` and the digits `Nd`.
 fn char_props(cp: u32) -> (u8, u8) {
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "shaping")]
     {
         use data as d;
         let row = prop_row(cp);
@@ -975,7 +975,7 @@ fn char_props(cp: u32) -> (u8, u8) {
 }
 
 /// `cp`'s row in `shape_data.rs`'s property palette.
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "shaping")]
 fn prop_row(cp: u32) -> usize {
     use data as d;
     let cp = cp.min(0x10_FFFF);
@@ -1061,12 +1061,12 @@ const F_MANUAL_ZWNJ: u8 = 0x04;
 const F_MANUAL_ZWJ: u8 = 0x08;
 #[allow(
     dead_code,
-    reason = "the Indic and USE features ask for manual joiners; the panel build has no complex shaper"
+    reason = "the Indic and USE features ask for manual joiners; a build without `shaping` has no complex shaper"
 )]
 const F_MANUAL_JOINERS: u8 = F_MANUAL_ZWNJ | F_MANUAL_ZWJ;
 #[allow(
     dead_code,
-    reason = "per-syllable lookups are the Indic and USE shapers' only; the panel build has neither"
+    reason = "per-syllable lookups are the Indic and USE shapers' only; a build without `shaping` has neither"
 )]
 const F_PER_SYLLABLE: u8 = 0x40;
 
@@ -1163,7 +1163,7 @@ pub struct Plan {
     /// The script tag `GSUB` was read with.
     #[allow(
         dead_code,
-        reason = "the Indic shaper reads the GSUB script tag; the panel build has none"
+        reason = "the Indic shaper reads the GSUB script tag; a build without `shaping` has none"
     )]
     gsub_tag: u32,
     pub script: Script,
@@ -1265,7 +1265,7 @@ impl Plan {
         b.add(tag(b"frac"), 0, 1);
         b.add(tag(b"numr"), 0, 1);
         b.add(tag(b"dnom"), 0, 1);
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "shaping")]
         shapers::collect_features(shaper, &mut b, |t| {
             find_feature(face.gsub, langsys[0], t) != NONE
                 || find_feature(face.gpos, langsys[1], t) != NONE
@@ -1293,7 +1293,7 @@ impl Plan {
                 b.add(t, F_GLOBAL, v);
             }
         }
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "shaping")]
         shapers::override_features(shaper, &mut b);
 
         let mut plan = Plan {
@@ -1399,7 +1399,7 @@ impl Plan {
             if info.flags & F_MANUAL_ZWJ == 0 {
                 flags |= L_AUTO_ZWJ;
             }
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "shaping")]
             if info.flags & F_PER_SYLLABLE != 0 {
                 flags |= L_PER_SYLLABLE;
             }
@@ -1450,7 +1450,7 @@ impl Plan {
     /// Whether `GSUB` has feature `t` for the run.
     #[allow(
         dead_code,
-        reason = "the Indic shaper's `would_substitute` reads a feature's GSUB index; the panel build has none"
+        reason = "the Indic shaper's `would_substitute` reads a feature's GSUB index; a build without `shaping` has none"
     )]
     fn gsub_index(&self, t: &[u8; 4]) -> u16 {
         self.feature(tag(t)).map_or(NONE, |f| f.index[0])
@@ -2936,7 +2936,7 @@ fn apply_table<G: Store>(
             let mut c = Ctx::new(face, gpos, &mut *buf, &mut *nest, plan.rtl);
             c.apply_lookup(li, mask, flags);
         }
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "shaping")]
         {
             let id = plan.pauses[k][stage as usize];
             if id != 0 {
@@ -2986,11 +2986,11 @@ pub fn shape<G: Store>(
     // merged into one cluster (`hb_form_clusters` does nothing), so a mark
     // or a conjunct's part across an inline element's edge draws in that
     // element's colour.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "shaping")]
     shapers::preprocess(&plan, face, buf);
 
     // Substitution: the characters normalized and mapped, masks set.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "shaping")]
     shapers::normalize(&plan, face, buf);
     let rtlm = plan.mask1(b"rtlm");
     for g in buf.glyphs[..buf.len].iter_mut() {
@@ -3003,7 +3003,7 @@ pub fn shape<G: Store>(
         }
     }
     setup_fractions(&plan, buf);
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "shaping")]
     shapers::setup_masks(&plan, face, buf);
     for g in buf.glyphs[..buf.len].iter_mut() {
         if plan.shaper == Shaper::Default {

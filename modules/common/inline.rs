@@ -40,7 +40,7 @@ use super::super::profile::{CAPACITIES, C_FONTS, C_SHAPED};
 use super::super::shape::segment::{self, Presentation};
 use super::super::shape::{self, Face, Features, Script};
 use super::super::tables::{Block, Table};
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "float_wrap")]
 use super::block::Wrap;
 use core::cell::Cell;
 use core::mem::size_of;
@@ -140,16 +140,20 @@ pub struct Text {
 /// The most items a block whose levels are resolved (`take_levels`)
 /// holds; a longer one is laid out left to right, and the compiler refuses
 /// static text that would need it.
-pub const BIDI_MAX: usize = if cfg!(feature = "panel") { 64 } else { 512 };
+pub const BIDI_MAX: usize = if cfg!(feature = "bidi_layout") {
+    512
+} else {
+    64
+};
 
 /// A line's items in visual order (UAX #9 L2), as last worked out: their
 /// indexes from its start and, where `Tree::bidi_order` places inline
 /// boxes' edges among them, each one's advance and the order of all.
 pub(super) struct Bidi {
     order: Arr<Cell<u16>, BIDI_MAX>,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "bidi_layout")]
     w: Arr<Cell<i32>, BIDI_MAX>,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "bidi_layout")]
     keys: Arr<Cell<u32>, BIDI_MAX>,
 }
 
@@ -372,36 +376,36 @@ struct Breaker<'t> {
     /// `PlaceLine` redoes a line whose band its height narrows), one past
     /// the start of a line to lay again (0 for none), the line's top,
     /// where its band starts and how far it was moved down.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     fl: Option<&'t Wrap>,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     t: &'t Tree,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     wk: &'t Work,
-    #[cfg(feature = "panel")]
+    #[cfg(not(feature = "float_wrap"))]
     t: core::marker::PhantomData<&'t Tree>,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     root: usize,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     hc: i32,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     redo: u32,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     y: i32,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     bx: i32,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     dy: i32,
     /// How much narrower than nothing the band is (0 or less): a
     /// right-to-left line starts at its right, the float there.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     neg: i32,
 }
 
 impl Breaker<'_> {
     fn emit(&mut self, mut l: Line) {
         l.avail = self.max;
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "float_wrap")]
         {
             if self.redo != 0 {
                 return;
@@ -439,7 +443,7 @@ impl Breaker<'_> {
     /// Beside floats, the band the line at `y` is in, its height the
     /// line's (CSS 2.2 §9.5: a line box beside a float is shortened):
     /// where it starts and how wide it is.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     fn band(&mut self) {
         if let Some(v) = self.fl {
             let (w, ox, oy) = v.at.get();
@@ -452,7 +456,7 @@ impl Breaker<'_> {
     /// does not fit its band goes down past the floats until it fits or no
     /// float is beside it (the reference browser's `RedoNextBand`; a line that does not
     /// wrap stays beside them, overflowing).
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     fn drop_down(&mut self, need: i32) {
         while need > self.max && self.redo == 0 {
             let Some(v) = self.fl else { return };
@@ -470,7 +474,7 @@ impl Breaker<'_> {
     }
 
     /// Lay the line from item `at` again (`redo`), in its narrower band.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     fn restart(&mut self, at: u32) {
         self.line = Line {
             start: at,
@@ -538,7 +542,7 @@ impl Breaker<'_> {
     /// Put the segment on the line.
     fn commit(&mut self) {
         self.fit();
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "float_wrap")]
         if self.wrap && self.line_empty && self.seg_items > 0 {
             self.drop_down(self.spaces + self.seg + self.hy + self.pend);
         }
@@ -1346,11 +1350,11 @@ impl Tree {
     fn gap(&self, root: usize, l: &Line, idx: u32, w: i32) -> i32 {
         // Beside floats, its band's.
         let w = w.min(l.avail);
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "align_last")]
         if self.align(root, l) != TextAlign::Justify || l.width >= w {
             return 0;
         }
-        #[cfg(feature = "panel")]
+        #[cfg(not(feature = "align_last"))]
         if self.nodes[root].text_align != TextAlign::Justify || !l.soft || l.width >= w {
             return 0;
         }
@@ -1432,7 +1436,7 @@ impl Tree {
                 f(l);
             }
             idx += 1;
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             if b.redo != 0 {
                 idx = b.redo - 1;
                 b.restart(idx);
@@ -1447,9 +1451,9 @@ impl Tree {
     fn breaker<'a>(&'a self, wk: &'a Work, root: usize, w: i32) -> Breaker<'a> {
         let node = &self.nodes[root];
         let lb = node.line_break;
-        #[cfg(feature = "panel")]
+        #[cfg(not(feature = "float_wrap"))]
         let _ = wk;
-        #[allow(unused_mut, reason = "a panel has no float bands to find")]
+        #[allow(unused_mut, reason = "no float bands to find without `float_wrap`")]
         let mut b = Breaker {
             wrap: node.white_space.wraps(),
             collapses: node.white_space.collapses(),
@@ -1481,33 +1485,33 @@ impl Tree {
             sat: 0,
             out: Arr([Line::default(); 2]),
             nout: 0,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             fl: self
                 .wraps
                 .iter()
                 .find(|v| v.node.get() == root as u16 && v.at.get().0 == w),
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             t: self,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             wk,
-            #[cfg(feature = "panel")]
+            #[cfg(not(feature = "float_wrap"))]
             t: core::marker::PhantomData,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             root,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             hc: 0,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             redo: 0,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             y: 0,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             bx: 0,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             dy: 0,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "float_wrap")]
             neg: 0,
         };
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "float_wrap")]
         b.band();
         b
     }
@@ -1534,9 +1538,9 @@ impl Tree {
         }
         // An atomic inline is sized against the block's width, not the
         // band floats leave (the reference engine's inline-block shrink-to-fit).
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "float_wrap")]
         let full = b.fl.map_or(b.max, |v| v.at.get().0);
-        #[cfg(feature = "panel")]
+        #[cfg(not(feature = "float_wrap"))]
         let full = b.max;
         let adv = self.advance(wk, root, idx, full);
         match self.item(root, idx).item {
@@ -1788,10 +1792,10 @@ impl Tree {
     ) {
         let end = end.min(self.nodes[root].nitems as u32);
         let mut x = x0;
-        // A panel places a resolved block's items in logical order (its
-        // compiler admits no box, atom or break that would show it), and
-        // draws its glyphs reordered (`paint_bidi`).
-        #[cfg(not(feature = "panel"))]
+        // Without `bidi_layout` a resolved block's items are placed in
+        // logical order (the compiler admits no box, atom or break that would
+        // show it), and its glyphs drawn reordered (`paint_bidi`).
+        #[cfg(feature = "bidi_layout")]
         if self.nodes[root].dir & DIR_RESOLVED != 0 {
             let k = self.bidi_order(wk, root, l, end, x0);
             for key in self.bidi.keys[..k].iter().map(Cell::get) {
@@ -1819,7 +1823,7 @@ impl Tree {
     /// `Bidi::keys`, its advance in `Bidi::w`. Out of line: `walk` is
     /// inlined at each of its uses.
     #[inline(never)]
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "bidi_layout")]
     fn bidi_order(&self, wk: &Work, root: usize, l: &Line, end: u32, x0: i32) -> usize {
         let content = self.content_box(root);
         let adv = |idx: u32, at: i32| {
@@ -2021,11 +2025,11 @@ impl Tree {
     }
 
     /// How far `vertical-align` raises node `n` off its line's baseline
-    /// (`Ext::raise`; none on a panel).
+    /// (`Ext::raise`; none without `raise`).
     fn raise(&self, n: usize) -> i32 {
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "raise")]
         return self.ext_of(n).raise;
-        #[cfg(feature = "panel")]
+        #[cfg(not(feature = "raise"))]
         {
             let _ = n;
             0
@@ -2161,7 +2165,7 @@ impl Tree {
     /// last line or one a forced break ends by `text-align-last` where it
     /// is set, else as `text-align` with `justify` as start (CSS Text 3
     /// §7.2, as the reference browser).
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "align_last")]
     fn align(&self, root: usize, l: &Line) -> TextAlign {
         let n = &self.nodes[root];
         if l.soft {
@@ -2190,9 +2194,9 @@ impl Tree {
                 0
             };
         }
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "align_last")]
         let a = self.align(root, l);
-        #[cfg(feature = "panel")]
+        #[cfg(not(feature = "align_last"))]
         let a = self.nodes[root].text_align;
         match a {
             TextAlign::Center => free / 2,
@@ -2368,8 +2372,8 @@ impl Tree {
                     continue;
                 }
                 let c = Rgba(d.color[0], d.color[1], d.color[2], d.color[3]);
-                // No wavy lines on a panel: the compiler refuses them.
-                #[cfg(not(feature = "panel"))]
+                // Without `wavy` the compiler refuses them.
+                #[cfg(feature = "wavy")]
                 if d.dash == super::super::document::DASH_WAVY {
                     let line = Rect::px(left, base + top, right - left, h);
                     super::super::draw::wavy_line(list, line, clip, origin, lt, c);
@@ -2732,7 +2736,7 @@ impl Tree {
         clippy::too_many_arguments,
         reason = "a reordered line, where it is drawn and the run it adds to"
     )]
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "bidi_layout")]
     fn paint_bidi(
         &self,
         wk: &Work,
@@ -2774,13 +2778,13 @@ impl Tree {
         });
     }
 
-    /// `paint_bidi` on a panel, whose resolved blocks hold text alone
+    /// `paint_bidi` without `bidi_layout`: resolved blocks hold text alone
     /// (`walk`): the glyphs in visual order (UAX #9 L1, L2), a pen from
     /// `x0`, on the block's baseline.
-    #[cfg(feature = "panel")]
+    #[cfg(not(feature = "bidi_layout"))]
     #[allow(
         clippy::too_many_arguments,
-        reason = "a reordered line on a panel, where it is drawn and its run"
+        reason = "a reordered line of text alone, where it is drawn and its run"
     )]
     fn paint_bidi(
         &self,

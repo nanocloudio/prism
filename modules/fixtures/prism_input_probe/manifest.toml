@@ -7,12 +7,18 @@ hardware_targets = ["bcm2712", "linux"]
 # (`modules/common/profile.rs`), never the CPU it is built for.
 [[variant]]
 name = "interactive"
-features = []
+features = [
+    "tables", "compiles", "animations", "shaping", "nested", "embed", "paged",
+    "raster", "access", "fallback", "float_wrap", "bidi_layout", "snap",
+    "align_last", "raise", "groups", "smil", "foreign", "run_pictures",
+    "wavy", "relief", "vp_edges", "root_edges", "hit_shapes", "item_text",
+    "compact",
+]
 default = true
 
 [[variant]]
 name = "panel"
-features = ["panel"]
+features = []
 
 # Plays a fixed script of pointer and gamepad records against the session's
 # tree at 1024x768 through the session's interaction code, and writes a

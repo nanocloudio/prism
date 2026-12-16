@@ -350,12 +350,12 @@ impl Tree {
     /// first row's (CSS 2 §17.5.3), its cells' on theirs, else (no cell
     /// there has a line, none padded or bordered below, as the compiler
     /// admits it) the row's bottom, as the reference browser has it.
-    #[cfg(feature = "panel")]
+    #[cfg(not(feature = "tables"))]
     pub(super) fn table_base(&self, _wk: &Work, _i: usize, _w: i32) -> Option<i32> {
         None
     }
 
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "tables")]
     pub(super) fn table_base(&self, wk: &Work, i: usize, w: i32) -> Option<i32> {
         let e = self.ext_of(i).inner();
         let g = self.table_grid(wk, i, Some(w - e[1] - e[3]), false).0;
@@ -370,12 +370,12 @@ impl Tree {
     /// Cell `ci`'s first baseline below its top at width `w`, where it is
     /// aligned on it (`Ext::valign` 3): its first line's. One with no line
     /// sits at the top, as the reference browser places it.
-    #[cfg(feature = "panel")]
+    #[cfg(not(feature = "tables"))]
     fn cell_base(&self, _wk: &Work, _ci: usize, _w: i32) -> Option<i32> {
         None
     }
 
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "tables")]
     fn cell_base(&self, wk: &Work, ci: usize, w: i32) -> Option<i32> {
         let e = self.nodes[ci].ext;
         if e == super::NO_EXT || self.exts[e as usize].valign != 3 {
@@ -387,10 +387,10 @@ impl Tree {
 
     /// Put cell `ci`'s content `free` fx down its row by its alignment
     /// (`lift` on its baseline).
-    #[cfg(feature = "panel")]
+    #[cfg(not(feature = "tables"))]
     fn valign(&mut self, _ci: usize, _free: i32, _lift: i32) {}
 
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "tables")]
     fn valign(&mut self, ci: usize, free: i32, lift: i32) {
         let e = self.nodes[ci].ext;
         if e == super::NO_EXT {

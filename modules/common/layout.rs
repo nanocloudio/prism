@@ -42,15 +42,16 @@ use super::document::{
     MAX_SHADOWS, MAX_STOPS, STOP_HINT, WS_BREAK_SPACES, WS_COLLAPSE, WS_NORMAL, WS_NOWRAP,
     WS_PRE_LINE, WS_PRE_WRAP,
 };
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "raster")]
 use super::document::{
     Sz, BG_CLIP, BG_CONTAIN, BG_COVER, BG_END, BG_FIXED, BG_ORIGIN, BG_PICTURE, BG_RX, BG_RY,
-    BR_NONE, BR_ROUND, CPB_CONTENT, CPB_MARGIN, CPB_PADDING, GK_IMAGE, GK_LUMINANCE, SZ_AUTO,
-    SZ_PCT, SZ_PX,
+    BR_NONE, BR_ROUND, GK_IMAGE, SZ_AUTO, SZ_PCT, SZ_PX,
 };
+#[cfg(feature = "groups")]
+use super::document::{CPB_CONTENT, CPB_MARGIN, CPB_PADDING, GK_LUMINANCE};
 use super::draw::fixed::quot;
 use super::draw::{dev, snap, Arr, DrawList, Op, Rect, Rgba, FX, FX_LAYER, FX_SAVE, SIDE_ALL};
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "groups")]
 use super::draw::{FX_MASK, FX_MASK_LUM};
 use super::profile::{CAPACITIES, C_EFFECTS, C_EXT, C_FLEX, C_FLOATS, C_NODES, C_SPLITS, C_TEXT};
 use super::tables::{Block, Table};
@@ -64,10 +65,10 @@ pub mod gradient;
 pub use gradient::Gradient;
 #[path = "inline.rs"]
 mod inline;
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "snap")]
 #[path = "snap.rs"]
 mod snap;
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "snap")]
 pub use snap::{Anchors, Bindings, Intent, Snap, SNAP0};
 #[path = "sizes.rs"]
 mod sizes;
@@ -311,15 +312,14 @@ pub struct Ext {
     pub float: u8,
     pub clear: u8,
     /// A table cell's `vertical-align` (0 top, 1 middle, 2 bottom), and how
-    /// far down its content sits, which its table sets (`table.rs`). Not
-    /// on a panel, whose profile lays out no tables.
-    #[cfg(not(feature = "panel"))]
+    /// far down its content sits, which its table sets (`table.rs`).
+    #[cfg(feature = "tables")]
     pub valign: u8,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "tables")]
     pub shift: i32,
     /// How far `vertical-align` raises an atomic inline or an inline box
-    /// off its line's baseline, fx (`M_RAISE`). Not on a panel.
-    #[cfg(not(feature = "panel"))]
+    /// off its line's baseline, fx (`M_RAISE`).
+    #[cfg(feature = "raise")]
     pub raise: i32,
     pub cross: Size,
     pub min_main: Size,
@@ -362,11 +362,11 @@ pub struct Ext {
     pub cp: u8,
     /// Its scroll snapping (`snap.rs`): 1 + its entry in the tree's
     /// (`Tree::snap_entry`), or 0 for none.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     pub snap: u8,
     /// Its `mask-image`: 1 + its layer's entry in the tree's gradients
     /// (`GK_MASK`), or 0 for none. It makes it a group.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "groups")]
     pub mask: u8,
 }
 
@@ -380,11 +380,11 @@ impl Ext {
         margin_auto: 0,
         float: 0,
         clear: 0,
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "tables")]
         valign: 0,
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "tables")]
         shift: 0,
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "raise")]
         raise: 0,
         cross: Size::AUTO,
         min_main: Size::AUTO,
@@ -404,9 +404,9 @@ impl Ext {
         xf: 0,
         sh: 0,
         cp: 0,
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "snap")]
         snap: 0,
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "groups")]
         mask: 0,
     };
 
@@ -544,7 +544,7 @@ pub struct Node {
     /// Where it came from: its node in the document image and the list
     /// item it was instantiated for (`index << 16 | node`), which a
     /// rebuild keeps; scroll anchoring (`snap.rs`) finds its anchor by it.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     pub src: u32,
     /// Absolutely positioned, inline-level before it was blockified
     /// (`document::NP_INLINE`): its static position in a block's flow is
@@ -554,7 +554,7 @@ pub struct Node {
     /// `text-align-last`: how its last line and lines a forced break ends
     /// are aligned (`inline.rs` `align`); 0 `auto`, else one more than its
     /// `document::TA_*` side.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "align_last")]
     pub align_last: u8,
     /// Bidi (UAX #9): `DIR_RTL` for `direction: rtl` (`document::TA_RTL`),
     /// `DIR_LEVELS` where the compiler resolved a block's levels, and
@@ -652,11 +652,11 @@ impl Node {
             hidden: false,
             pe: PE_INHERIT,
             position: Position::Static,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "snap")]
             src: 0,
             static_inline: false,
             text_align: TextAlign::Start,
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "align_last")]
             align_last: 0,
             dir: 0,
             white_space: WhiteSpace::NORMAL,
@@ -807,7 +807,7 @@ pub struct Tree {
     xforms: Table<Xform>,
     nxforms: usize,
     /// The document timeline's time it was built at (µs, `DrawList::now`).
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "smil")]
     pub now: i64,
     /// The shadow lists the tree's boxes cast, each once.
     shadows: Table<Shadows>,
@@ -817,9 +817,9 @@ pub struct Tree {
     nclips: usize,
     ngrads: usize,
     /// The scroll snap records (`snap.rs`), each once.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     snaps: Arr<Snap, { snap::MAX_SNAPS }>,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     nsnaps: usize,
     /// The text decoration lines the tree's text draws, each once.
     decors: Arr<Decor, MAX_DECORS>,
@@ -861,7 +861,7 @@ pub struct Tree {
     sep: [Cell<u16>; super::document::MAX_SEPS],
     /// The blocks of text beside floats, as their flow last laid them
     /// out (`block.rs` `Wrap`; the compiler admits no more).
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     wraps: [block::Wrap; super::document::MAX_WRAPS],
     /// The line whose characters are being put in visual order.
     bidi: inline::Bidi,
@@ -933,7 +933,7 @@ impl Tree {
         b.take(&mut self.order, b.held(C_NODES) + b.held(C_SPLITS));
         b.fill(&mut self.text, C_TEXT);
         self.shaped.carve(b);
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "float_wrap")]
         for w in &mut self.wraps {
             w.carve(b);
         }
@@ -1366,7 +1366,7 @@ impl Tree {
         self.nxforms = 0;
         self.nshadows = 0;
         self.nclips = 0;
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "snap")]
         {
             self.nsnaps = 0;
         }
@@ -1559,7 +1559,7 @@ impl Tree {
     /// A raster or picture layer as a background's (`paint_layer`), with
     /// `mask-origin` and `-clip` the border box by default; a gradient
     /// over the border box.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "groups")]
     fn paint_mask(&self, list: &mut DrawList, i: usize, x: &Ext, clip: Rect, k: i32) {
         let n = &self.nodes[i];
         let g = last_of(&self.grads, x.mask as usize);
@@ -1571,7 +1571,13 @@ impl Tree {
             rect: area,
             clip,
         });
-        if g.geo.kind & 3 == GK_IMAGE {
+        // A layer drawn from an image needs `raster` too.
+        #[cfg(feature = "raster")]
+        let image = g.geo.kind & 3 == GK_IMAGE;
+        #[cfg(not(feature = "raster"))]
+        let image = false;
+        if image {
+            #[cfg(feature = "raster")]
             paint_layer(list, g, (n.rect, self.vp), x, area, k, (n.pixelated, n.fg));
         } else {
             paint_gradient(list, g, n.rect, &Ext::NONE, area, k);
@@ -1585,15 +1591,15 @@ impl Tree {
         });
     }
 
-    /// Node `i`'s `clip-path` reference box (`CPB_*` in `kind`); a
-    /// panel's is the border box (the compiler refuses another).
-    #[cfg(feature = "panel")]
+    /// Node `i`'s `clip-path` reference box: without `groups` the border
+    /// box (the compiler refuses another).
+    #[cfg(not(feature = "groups"))]
     fn clip_box(&self, i: usize, _: u8) -> Rect {
         self.nodes[i].rect
     }
 
     /// Node `i`'s `clip-path` reference box (`CPB_*` in `kind`).
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "groups")]
     fn clip_box(&self, i: usize, kind: u8) -> Rect {
         let x = self.ext_of(i);
         let m = x.margin;
@@ -2047,7 +2053,7 @@ impl Tree {
             return;
         }
         self.seps(NONE);
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "float_wrap")]
         for c in &self.wraps {
             c.node.set(NONE);
         }
@@ -2079,7 +2085,7 @@ impl Tree {
             self.place(wk, bounds, &s);
         }
         // Snapping containers to their snap positions (`snap.rs`).
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "snap")]
         if self.snap_all(scrolls.intent) {
             let mut s = *scrolls;
             self.applied(&mut s);
@@ -2182,7 +2188,7 @@ impl Tree {
                     break v;
                 }
             };
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "bidi_layout")]
             if self.nodes[i].dir & DIR_RTL != 0 {
                 self.mirror(i);
             }
@@ -2242,12 +2248,15 @@ impl Tree {
                 bottom = bottom.max(content.y + n.scroll_max + pad[2]);
             }
             let my = (bottom - (port.y + port.h)).max(0);
-            #[allow(unused_mut, reason = "no right-to-left scroll containers on a panel")]
+            #[allow(
+                unused_mut,
+                reason = "no right-to-left scroll containers without `bidi_layout`"
+            )]
             let mut mx = (right - (port.x + port.w)).max(0);
             // Right to left, the origin is at the right: what overflows to
             // the left is reached by negative offsets (the reference browser's
             // `scrollLeft`), down to `-mx`, held as a negative largest.
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "bidi_layout")]
             if n.dir & DIR_RTL != 0 {
                 let mut left = l.saturating_add(n.scroll_x).min(port.x);
                 if n.kind == Kind::Row {
@@ -2255,7 +2264,7 @@ impl Tree {
                 }
                 mx = left - port.x;
             }
-            #[cfg(feature = "panel")]
+            #[cfg(not(feature = "bidi_layout"))]
             let _ = l;
             let nn = &mut self.nodes[i];
             nn.scroll_max = my;
@@ -2283,8 +2292,8 @@ impl Tree {
         } else {
             self.overflow_in(0)
         };
-        // `html`'s padding and border below (refused on a panel).
-        #[cfg(not(feature = "panel"))]
+        // `html`'s padding and border below (else refused).
+        #[cfg(feature = "root_edges")]
         let below = below + self.vp_inset[2];
         let bottom = (root.y + root.h + below).max(b).saturating_add(self.vp_y);
         let right = (root.x + root.w).max(r).saturating_add(self.vp_x);
@@ -2464,10 +2473,10 @@ impl Tree {
             _ => 0,
         };
         let def = p == NONE || self.definite_h(p as usize);
-        #[allow(unused_mut, reason = "no tables on a panel")]
+        #[allow(unused_mut, reason = "no tables without `tables`")]
         let mut h = cb.h;
         // A table or row grows past its height: the height it was given.
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "tables")]
         if p != NONE && matches!(self.nodes[p as usize].kind, Kind::Table | Kind::TableRow) {
             if let Some(v) = self.nodes[p as usize].size.fixed() {
                 h = h.min(v);
@@ -2557,7 +2566,7 @@ impl Tree {
     /// `direction: rtl` on a flex, grid, stack or table container: its
     /// in-flow items, placed left to right, mirrored across its content
     /// box with their margins; a table's cells across the table's.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "bidi_layout")]
     fn mirror(&mut self, i: usize) {
         let table = self.nodes[i].kind == Kind::Table;
         if !table
@@ -2601,7 +2610,7 @@ impl Tree {
     }
 
     /// Node `c`'s margin box reflected across `b`'s vertical centre line.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "bidi_layout")]
     fn flip_x(&mut self, c: usize, b: Rect) {
         let m = self.ext_of(c).margin;
         let r = &mut self.nodes[c].rect;
@@ -2778,9 +2787,9 @@ impl Tree {
     /// Whether node `i` draws as a group: `opacity` or a transform.
     fn group(&self, i: usize) -> bool {
         let x = self.ext_of(i);
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "groups")]
         let masked = x.mask != 0;
-        #[cfg(feature = "panel")]
+        #[cfg(not(feature = "groups"))]
         let masked = false;
         x.opacity != 255 || x.xf != 0 || x.cp != 0 || masked
     }
@@ -3024,9 +3033,9 @@ impl Tree {
     /// SVG paints a `foreignObject` among its shapes, all of it where the
     /// `<svg>` paints.
     fn in_picture(&self, j: usize) -> bool {
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "foreign")]
         return j != 0 && self.nodes[self.nodes[j].parent as usize].kind == Kind::Image;
-        #[cfg(feature = "panel")]
+        #[cfg(not(feature = "foreign"))]
         {
             let _ = j;
             false
@@ -3375,10 +3384,10 @@ impl Tree {
 
     fn content_box(&self, i: usize) -> Rect {
         let x = self.ext_of(i);
-        #[allow(unused_mut, reason = "no table cells on a panel")]
+        #[allow(unused_mut, reason = "no table cells without `tables`")]
         let mut r = self.nodes[i].rect.inset4(x.inner());
         // A table cell's content, aligned down its row.
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "tables")]
         {
             r.y += x.shift;
             r.h = (r.h - x.shift).max(0);
@@ -3395,13 +3404,13 @@ impl Tree {
         let n = self.nodes[i];
         let (ox, oy) = scrolls.get_xy(n.scroll_key);
         // Right to left, offsets across are negative (`scroll_ends`).
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "bidi_layout")]
         let ox = if n.dir & DIR_RTL != 0 {
             ox.min(0)
         } else {
             ox.max(0)
         };
-        #[cfg(feature = "panel")]
+        #[cfg(not(feature = "bidi_layout"))]
         let ox = ox.max(0);
         let oy = oy.max(0);
         let own = &mut self.nodes[i];
@@ -3445,9 +3454,9 @@ impl Tree {
         let content = self.content_box(i);
         let (view, at) = if win.across {
             // Right to left, items run leftward and offsets are negative.
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "bidi_layout")]
             let at = n.scroll_x.abs();
-            #[cfg(feature = "panel")]
+            #[cfg(not(feature = "bidi_layout"))]
             let at = n.scroll_x;
             (content.w.max(0), at)
         } else {
@@ -4354,7 +4363,7 @@ impl Tree {
     /// box is scaled by `k` (eighths, `draw::dev`) and text drawn from the
     /// strike for its size at `k`.
     pub fn paint(&self, wk: &Work, list: &mut DrawList, k: i32) {
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "smil")]
         {
             list.now = self.now;
         }
@@ -4431,7 +4440,7 @@ impl Tree {
                     list.push(self.clip_op(i, k));
                     opened += 1;
                 }
-                #[cfg(not(feature = "panel"))]
+                #[cfg(feature = "groups")]
                 if x.mask != 0 {
                     self.paint_mask(list, i, x, clip, k);
                     opened += 1;
@@ -4499,13 +4508,13 @@ impl Tree {
                 };
                 // A raster layer (`GK_IMAGE`): its `background-clip`
                 // cuts the colour too.
-                #[cfg(not(feature = "panel"))]
+                #[cfg(feature = "raster")]
                 let layer = (x.grad != 0)
                     .then(|| *last_of(&self.grads, x.grad as usize))
                     .filter(|g| g.geo.kind & 3 == GK_IMAGE);
-                #[cfg(not(feature = "panel"))]
+                #[cfg(feature = "raster")]
                 let cut = layer.map_or(0, |g| g.geo.a >> BG_CLIP & 3);
-                #[cfg(feature = "panel")]
+                #[cfg(not(feature = "raster"))]
                 let cut = 0;
                 if n.bg.3 != 0 && !hidden {
                     let r = bg_box(n.rect, x, cut).scaled(k).snapped().intersect(clip);
@@ -4516,14 +4525,14 @@ impl Tree {
                 if x.grad != 0 {
                     let g = last_of(&self.grads, x.grad as usize);
                     let area = clip.intersect(self.vp.scaled(k).snapped());
-                    #[cfg(not(feature = "panel"))]
+                    #[cfg(feature = "raster")]
                     if let Some(g) = layer {
                         let vp = self.vp;
                         paint_layer(list, &g, (n.rect, vp), x, area, k, (n.pixelated, n.fg));
                     } else {
                         paint_gradient(list, g, n.rect, x, area, k);
                     }
-                    #[cfg(feature = "panel")]
+                    #[cfg(not(feature = "raster"))]
                     paint_gradient(list, g, n.rect, x, area, k);
                 }
                 if inset {
@@ -4780,7 +4789,7 @@ fn paint_rounded(list: &mut DrawList, n: &Node, x: &Ext, clip: Rect, k: i32) {
         });
         return;
     }
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "relief")]
     if x.dash == super::document::BORDER_RELIEF
         && radii == [0; 4]
         && c[0] == c[3]
@@ -4815,7 +4824,7 @@ fn paint_rounded(list: &mut DrawList, n: &Node, x: &Ext, clip: Rect, k: i32) {
 /// right in those rows (`video_draw` takes a ring's sides in ascending
 /// order, so each part is a ring of its own). One px sides are whole
 /// pixels, the right and bottom sides owning the corners they meet.
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "relief")]
 fn relief(list: &mut DrawList, rect: Rect, clip: Rect, widths: [u8; 4], c: [Rgba; 2]) {
     let w = widths[0] as i32 * FX;
     let low = Rect {
@@ -4947,7 +4956,7 @@ fn bg_box(rect: Rect, x: &Ext, which: i32) -> Rect {
 /// nearest device pixel, as the reference browser places a background tile, and its
 /// size exact, sampled across tile seams as the reference browser samples a repeated
 /// image. An image op that draws nothing first defines its resource.
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "raster")]
 fn paint_layer(
     list: &mut DrawList,
     g: &Gradient,
@@ -5241,11 +5250,11 @@ impl Tree {
     /// outermost first, and on `i` itself when `own` (CSS Transforms 1
     /// §6, hit testing in the local coordinate system); `None` where one
     /// is singular (nothing in it is hit).
-    #[cfg(feature = "panel")]
+    #[cfg(not(feature = "hit_shapes"))]
     fn local(&self, _: usize, x: i32, y: i32, _: bool) -> Option<(i32, i32)> {
         Some((x, y))
     }
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "hit_shapes")]
     fn local(&self, i: usize, x: i32, y: i32, own: bool) -> Option<(i32, i32)> {
         let mut chain = Arr([NONE; 8]);
         let mut n = 0;
@@ -5277,11 +5286,11 @@ impl Tree {
     /// its own transform (a polygon's path is the vectors
     /// section's, which the tree does not hold: its border box stands for
     /// it).
-    #[cfg(feature = "panel")]
+    #[cfg(not(feature = "hit_shapes"))]
     fn in_clip_shapes(&self, _: usize, _: i32, _: i32) -> bool {
         true
     }
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "hit_shapes")]
     fn in_clip_shapes(&self, i: usize, x: i32, y: i32) -> bool {
         let mut a = i as u16;
         while a != NONE {
@@ -5681,7 +5690,7 @@ impl Tree {
                 Some(i) => (
                     self.padding_box(i),
                     self.nodes[i].clip_rect,
-                    cfg!(not(feature = "panel")) && self.nodes[i].dir & DIR_RTL != 0,
+                    cfg!(feature = "bidi_layout") && self.nodes[i].dir & DIR_RTL != 0,
                 ),
                 None => return,
             }
@@ -5767,7 +5776,7 @@ pub struct Scrolls {
     len: usize,
     /// The wheel or drag that last scrolled a container, which the next
     /// layout snaps after (`snap.rs`); a layout's `sync` spends it.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     pub intent: Intent,
 }
 
@@ -5816,7 +5825,7 @@ impl Scrolls {
             }
         }
         self.len = j;
-        #[cfg(not(feature = "panel"))]
+        #[cfg(feature = "snap")]
         if !self.intent.hold {
             self.intent = Intent::default();
         }
@@ -5993,7 +6002,7 @@ fn cross_place(
 
 /// Whether `(x, y)` lies in `r` with every corner rounded `rx` across and
 /// `ry` down (all fx), to the pixel.
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "hit_shapes")]
 fn in_rrect(r: Rect, rx: i32, ry: i32, x: i32, y: i32) -> bool {
     if x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h {
         return false;

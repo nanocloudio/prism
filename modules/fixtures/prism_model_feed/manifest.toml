@@ -5,12 +5,18 @@ hardware_targets = ["wasm", "bcm2712", "linux"]
 # tier of the session it feeds.
 [[variant]]
 name = "interactive"
-features = []
+features = [
+    "tables", "compiles", "animations", "shaping", "nested", "embed", "paged",
+    "raster", "access", "fallback", "float_wrap", "bidi_layout", "snap",
+    "align_last", "raise", "groups", "smil", "foreign", "run_pictures",
+    "wavy", "relief", "vp_edges", "root_edges", "hit_shapes", "item_text",
+    "compact",
+]
 default = true
 
 [[variant]]
 name = "panel"
-features = ["panel"]
+features = []
 
 # Plays an application's part to prism_session over the wire: it holds the
 # session's built-in stand-in application (modules/common/demo.rs), sends

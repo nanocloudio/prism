@@ -56,16 +56,15 @@ pub(super) struct Floats {
 /// A block of text beside floats (`Tree::wraps`): its node (`NONE`: none),
 /// the content width its lines are laid at and its content box's corner in
 /// the frame of the floats of its formatting context, and those. Its lines
-/// go in the bands the floats leave (`inline::Breaker::band`). Not on a
-/// panel.
-#[cfg(not(feature = "panel"))]
+/// go in the bands the floats leave (`inline::Breaker::band`).
+#[cfg(feature = "float_wrap")]
 pub(super) struct Wrap {
     pub node: Cell<u16>,
     pub at: Cell<(i32, i32, i32)>,
     pub fl: Floats,
 }
 
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "float_wrap")]
 impl Wrap {
     /// Take its floats from `b`.
     pub fn carve(&mut self, b: &mut Block) {
@@ -74,10 +73,10 @@ impl Wrap {
 }
 
 /// Bytes a tree's wraps take for each float a context places.
-pub(super) const WRAP_FLOAT: u32 = if cfg!(feature = "panel") {
-    0
-} else {
+pub(super) const WRAP_FLOAT: u32 = if cfg!(feature = "float_wrap") {
     (super::super::document::MAX_WRAPS * size_of::<Cell<Float>>()) as u32
+} else {
+    0
 };
 
 /// A block whose children a flow is laying out: its content box's width
@@ -645,14 +644,14 @@ impl Tree {
                     if ch.static_inline {
                         let (a, b, _, _) = fl.band(oy + y + at, 0, ox, ox + w);
                         // An empty line is a last line (`text-align-last`).
-                        #[cfg(not(feature = "panel"))]
+                        #[cfg(feature = "align_last")]
                         let ta = match self.nodes[i].align_last {
                             0 => self.nodes[i].text_align,
                             2 => TextAlign::Center,
                             3 => TextAlign::End,
                             _ => TextAlign::Start,
                         };
-                        #[cfg(feature = "panel")]
+                        #[cfg(not(feature = "align_last"))]
                         let ta = self.nodes[i].text_align;
                         sx = match ta {
                             TextAlign::Center => a + (b - a) / 2,
@@ -773,7 +772,7 @@ impl Tree {
                 self.block_h(wk, ci, cw, raw)
             } else if !self.avoids(ci) {
                 // A block of text: its lines beside the floats.
-                #[cfg(not(feature = "panel"))]
+                #[cfg(feature = "float_wrap")]
                 if ch.kind == Kind::Text && sure {
                     let e = x.inner();
                     let at = (cw - e[1] - e[3], ox + off + e[3], oy + y + at + e[0]);
@@ -893,7 +892,7 @@ impl Tree {
     /// corner where `at` says in the frame of floats `fl`, as beside them
     /// (`Wrap`) where one reaches below its top; else as not. Its height is
     /// another where that is a change.
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "float_wrap")]
     fn wrap(&self, wk: &Work, i: usize, at: (i32, i32, i32), fl: &Floats) {
         let beside = fl.all().any(|f| f.3 > at.2);
         let held = |c: &&Wrap| c.node.get() == i as u16;

@@ -83,10 +83,10 @@ struct Feed {
 
 /// What it holds: as many records as a session on a host whose graph does
 /// not say, or the panel profile's.
-static HOLDS: [u32; profile::CAPACITIES] = if cfg!(feature = "panel") {
-    profile::capacities(&profile::PANEL)
-} else {
+static HOLDS: [u32; profile::CAPACITIES] = if tier::ACTIVE.rasterises {
     profile::HOST
+} else {
+    profile::capacities(&profile::PANEL)
 };
 
 const HELD: usize = tables::bytes_of(&HOLDS, &[], Model::item_bytes(&HOLDS));

@@ -66,17 +66,18 @@ impl<T> Table<T> {
     }
 }
 
-// An index is a call: the code of reading in place, at every index, is more
-// than the session's budget holds. A panel's is in place, its code being
-// within its budget and its time not.
+// An index is read in place, for time. Built `compact` (a trade of a build's,
+// no capability of its session's), it is a call: the code of reading in place,
+// at every index of every capability, is more than the whole session's budget
+// holds.
 impl<T, I: core::slice::SliceIndex<[T]>> core::ops::Index<I> for Table<T> {
     type Output = I::Output;
     #[inline(always)]
     fn index(&self, i: I) -> &I::Output {
-        if cfg!(feature = "panel") {
-            at(self, i)
-        } else {
+        if cfg!(feature = "compact") {
             entry(self, i)
+        } else {
+            at(self, i)
         }
     }
 }
@@ -84,10 +85,10 @@ impl<T, I: core::slice::SliceIndex<[T]>> core::ops::Index<I> for Table<T> {
 impl<T, I: core::slice::SliceIndex<[T]>> core::ops::IndexMut<I> for Table<T> {
     #[inline(always)]
     fn index_mut(&mut self, i: I) -> &mut I::Output {
-        if cfg!(feature = "panel") {
-            at_mut(self, i)
-        } else {
+        if cfg!(feature = "compact") {
             entry_mut(self, i)
+        } else {
+            at_mut(self, i)
         }
     }
 }

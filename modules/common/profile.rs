@@ -323,7 +323,7 @@ pub const PANEL: Profile = Profile {
     band_rows: 8,
     max_scale: 1,
     // What no capacity sizes is 11.6 KB on Thumb, 12.2 on AArch64.
-    session_state: 120 * 1024,
+    session_state: 14 * 1024,
     rasterises: false,
     // A few thumbnails at most.
     max_images: 4,
@@ -382,7 +382,7 @@ pub const INTERACTIVE: Profile = Profile {
     band_rows: 32,
     max_scale: 3,
     // What no capacity sizes is 42.9 KB on Thumb, 44.5 on AArch64.
-    session_state: 4 * 1024 * 1024,
+    session_state: 48 * 1024,
     rasterises: true,
     max_images: 16,
     max_media: 2,

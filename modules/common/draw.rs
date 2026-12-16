@@ -525,7 +525,7 @@ pub fn dashed_line(
 /// are nearer than `t / 2` to it, as the largest of three lines' signed
 /// distances (the reference browser gives the same pixels), the
 /// path starting `t / 2` in. Each row's runs of lit pixels are filled.
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "wavy")]
 pub fn wavy_line(list: &mut DrawList, line: Rect, clip: Rect, origin: i32, t: i32, c: Rgba) {
     let r = line.intersect(clip);
     let h = line.h / FX;
@@ -594,7 +594,7 @@ pub struct DrawList {
     pub overflowed: bool,
     /// The document timeline's time the tree was built at (µs): what a
     /// picture's SMIL animations are drawn at (`anim::smil`).
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "smil")]
     pub now: i64,
 }
 

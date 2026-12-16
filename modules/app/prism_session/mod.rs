@@ -380,7 +380,7 @@ struct Session {
     input_buf: [u8; INPUT_BYTES],
 
     tree: Tree,
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "raster")]
     work: layout::Work,
     list: DrawList,
     band: Table<u8>,
@@ -418,7 +418,7 @@ const EACH: [u32; HELD] = {
         }
         k += 1;
     }
-    if ACTIVE.rasterises {
+    if cfg!(feature = "access") {
         // The accessibility tree's `ids`.
         e[cap::C_NODES] += 4;
     }
@@ -433,10 +433,11 @@ const EACH: [u32; HELD] = {
     e
 };
 
-/// What a panel's layout works in is its draw stream (`DrawOut::work`).
-#[cfg(feature = "panel")]
+/// What layout works in is, in a session that draws no pixels, its draw
+/// stream (`DrawOut::work`).
+#[cfg(not(feature = "raster"))]
 const WORK_EACH: [u32; cap::CAPACITIES] = [0; cap::CAPACITIES];
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "raster")]
 const WORK_EACH: [u32; cap::CAPACITIES] = layout::Work::EACH;
 
 /// Bytes of the block no capacity scales: a band's header, and what
@@ -452,19 +453,19 @@ fn carve(s: &mut Session) -> bool {
         return false;
     };
     // What its images and items take is a product of two capacities each, and
-    // what a panel lays out in is its draw stream: a param of its own for
+    // what one that draws no pixels lays out in is its draw stream: a param of its own for
     // each, held to the capacities it is for.
     let side = images::slot_bytes(h[cap::C_IMAGE_SIDE] as usize);
     let images = images::Images::pixel_bytes(record).saturating_add(side);
     let items = Model::item_bytes(record);
-    #[cfg(feature = "panel")]
+    #[cfg(not(feature = "raster"))]
     let layout = layout::Work::EACH
         .iter()
         .zip(record)
         .fold(WORK_PADS, |n, (&e, &v)| {
             n.saturating_add((v as usize).saturating_mul(e as usize))
         });
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "raster")]
     let layout = 0;
     for (what, name, needs, k) in [
         (
@@ -503,21 +504,22 @@ fn carve(s: &mut Session) -> bool {
     s.images.carve(b);
     b.fill(&mut s.media, cap::C_MEDIA);
     b.fill(&mut s.doc, cap::C_DOC_BYTES);
-    #[cfg(not(feature = "panel"))]
-    {
-        s.work.carve(b);
-        b.fill(&mut s.stage, cap::C_DOC_BYTES);
-        b.fill(&mut s.ids, cap::C_NODES);
-        b.take(
-            &mut s.band,
-            REGION_HDR + h[H_FRAME_W] as usize * BAND_BYTES_A_PX,
-        );
-    }
+    #[cfg(feature = "raster")]
+    s.work.carve(b);
+    #[cfg(feature = "compiles")]
+    b.fill(&mut s.stage, cap::C_DOC_BYTES);
+    #[cfg(feature = "access")]
+    b.fill(&mut s.ids, cap::C_NODES);
+    #[cfg(feature = "raster")]
+    b.take(
+        &mut s.band,
+        REGION_HDR + h[H_FRAME_W] as usize * BAND_BYTES_A_PX,
+    );
     b.take(&mut s.video_buf, side);
     if !s.draw.is_null() {
         let d = unsafe { &mut *s.draw };
         b.take(&mut d.buf, h[H_DRAW_BYTES] as usize);
-        #[cfg(feature = "panel")]
+        #[cfg(not(feature = "raster"))]
         {
             // SAFETY: the stream's own bytes, which `DrawOut::work` lends
             // only while none waits to be sent. Any bytes are a `Work`.
@@ -532,7 +534,7 @@ fn carve(s: &mut Session) -> bool {
 }
 
 /// What aligning the tables of a `layout::Work` takes.
-#[cfg(feature = "panel")]
+#[cfg(not(feature = "raster"))]
 const WORK_PADS: usize = 64;
 
 /// Log that `what` needs more of `name` than the session holds.
@@ -564,10 +566,13 @@ const STATE_SIZE: usize = core::mem::size_of::<Session>();
 // scheduler's stack fence reports the depth reached on the device.
 fluxor_rt::module_facts! { state: Session, arena: ARENA_BYTES }
 
-/// The heap the accessibility tree and text fields take: on tiers with a
-/// platform mirror (a browser's); a panel has none, and its heap does not
-/// hold them.
-const ACCESS_ARENA: u32 = if ACTIVE.rasterises { ACCESS_BYTES } else { 0 };
+/// The heap the accessibility tree and text fields take, in a build with
+/// `access` (a platform mirror beside it, as a browser's).
+const ACCESS_ARENA: u32 = if cfg!(feature = "access") {
+    ACCESS_BYTES
+} else {
+    0
+};
 
 /// What the allocator adds to the blocks above: each block's header, its
 /// rounding to 16 bytes and its canary (Fluxor's heap).
@@ -625,12 +630,12 @@ struct DrawOut {
     len: usize,
     sent: usize,
     buf: Table<u8>,
-    /// What a panel lays out in: tables in `buf`'s own bytes.
-    #[cfg(feature = "panel")]
+    /// What it lays out in: tables in `buf`'s own bytes.
+    #[cfg(not(feature = "raster"))]
     work: layout::Work,
 }
 
-#[cfg(feature = "panel")]
+#[cfg(not(feature = "raster"))]
 impl DrawOut {
     /// The stream's bytes as what layout works in: free once the last
     /// frame's are sent, until the next frame's are written over them
@@ -640,16 +645,16 @@ impl DrawOut {
     }
 }
 
-/// What layout works in: a panel's draw stream, where nothing of it waits
-/// to be sent, so the panel holds no memory of its own for it; elsewhere
-/// the session's.
-#[cfg(feature = "panel")]
+/// What layout works in: where the session draws no pixels, its draw
+/// stream while nothing of it waits to be sent, so it holds no memory of
+/// its own for it; elsewhere the session's.
+#[cfg(not(feature = "raster"))]
 macro_rules! work {
     ($s:expr) => {
         unsafe { $s.draw.as_mut() }.and_then(DrawOut::work)
     };
 }
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "raster")]
 macro_rules! work {
     ($s:expr) => {
         Some(&mut $s.work)
@@ -712,10 +717,11 @@ struct Access {
 
 const ACCESS_BYTES: u32 = core::mem::size_of::<Access>() as u32;
 
-// Each profile budgets the session's state; on the RP2350 every module
-// shares a 240 KB state arena.
+// Each profile budgets the session's state, near what it takes, so that
+// growth is noticed; on the RP2350 every module shares a 240 KB state arena.
+// A build made only to be measured states no heap charge and has no budget.
 const _: () = assert!(
-    STATE_SIZE <= ACTIVE.session_state,
+    CHARGED[0] == u32::MAX || STATE_SIZE <= ACTIVE.session_state,
     "prism_session state exceeds its tier profile's budget"
 );
 
@@ -795,7 +801,8 @@ const HOLD_PARAMS: [u8; 23] = [
 
 /// What the manifest charges for one of each (`heap_per_param`, a term a
 /// line: its tag first, `bytes_each` last), by tag: the module's own terms,
-/// restated by the `panel` variant's after them; `u32::MAX`, no term: a
+/// restated by the variant's that draws no pixels after them; `u32::MAX`,
+/// no term: a
 /// figure the block holds nothing for by itself. At 0, the rule's `base`
 /// for a build that states none of its own (wasm's). A drifted figure
 /// would size every instance's heap wrong.
@@ -828,7 +835,7 @@ const CHARGED: [u32; 64] = {
                 (tag, b) = (0, Some(base));
             }
             if let Some(b) = b {
-                if each[tag] == u32::MAX || cfg!(feature = "panel") {
+                if each[tag] == u32::MAX || cfg!(not(feature = "raster")) {
                     each[tag] = b;
                 }
             }
@@ -838,10 +845,13 @@ const CHARGED: [u32; 64] = {
     each
 };
 const _: () = {
+    // A manifest that states no charge is one made to measure a build's
+    // code, which nothing instantiates (`tests/e2e/capability.sh`).
+    let stated = CHARGED[0] != u32::MAX;
     // The build checks the other targets' bases itself.
-    assert!(!cfg!(target_arch = "wasm32") || CHARGED[0] == ARENA_BYTES);
+    assert!(!stated || !cfg!(target_arch = "wasm32") || CHARGED[0] == ARENA_BYTES);
     let mut k = 0;
-    while k < HOLD_PARAMS.len() {
+    while stated && k < HOLD_PARAMS.len() {
         let charged = CHARGED[HOLD_TAG as usize + k];
         assert!(
             EACH[HOLD_PARAMS[k] as usize] == if charged == u32::MAX { 0 } else { charged },
@@ -1125,7 +1135,7 @@ fn layout_frame(s: &mut Session) {
 fn composed(s: &mut Session, ring: u16) {
     s.ring = ring;
     ask_for_records(s);
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     say_scrolls(s);
     s.making = MAKE_PAINT;
 }
@@ -1841,7 +1851,7 @@ fn raster_log(s: &Session, k: usize, why: &[u8]) {
 /// side, measured through each box that clips it on the way: a
 /// scrollport (`overflow` other than `clip`) with the same margin, an
 /// `overflow: clip` box without one.
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "raster")]
 fn near(t: &Tree, k: usize, m: i32) -> bool {
     use layout::Position as P;
     let cut = |r: &mut [i32; 4], c: draw::Rect, m: i32| {
@@ -1894,9 +1904,9 @@ fn read_rasters(s: &mut Session) {
                 return;
             };
             // A lazy image (`loading=lazy`) once its box is near.
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "raster")]
             let lazy_ok = |k: usize| !doc.resource_lazy(k) || near(&s.tree, k, 600 * FX);
-            #[cfg(feature = "panel")]
+            #[cfg(not(feature = "raster"))]
             let lazy_ok = |_: usize| true;
             // From the first: a lazy one passed over may be near now.
             let Some(k) = (0..doc.resource_count()).find(|&k| {
@@ -3048,7 +3058,7 @@ fn ask_for_records(s: &mut Session) {
 
 /// Say each scroll offset that changed (`scroll.at`, `model.rs`), so the
 /// application can keep it in its model.
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "snap")]
 #[inline(never)]
 fn say_scrolls(s: &mut Session) {
     if s.commands_out < 0 {
@@ -3644,8 +3654,9 @@ pub unsafe extern "C" fn module_new(
         s.want_class = st::SIZE_EXPANDED;
         s.dirty = true;
         s.sink = SINK_FRAME;
-        // A panel lays out in its stream (`DrawOut::work`), wired or not.
-        if s.draw_out >= 0 || cfg!(feature = "panel") {
+        // One that draws no pixels lays out in its stream
+        // (`DrawOut::work`), wired or not.
+        if s.draw_out >= 0 || cfg!(not(feature = "raster")) {
             s.draw = zeroed(
                 s,
                 core::mem::size_of::<DrawOut>(),

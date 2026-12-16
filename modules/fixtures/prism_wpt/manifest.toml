@@ -15,12 +15,18 @@ opt_level = "z"
 # and laid out and drawn with its capacities (`modules/common/profile.rs`).
 [[variant]]
 name = "interactive"
-features = []
+features = [
+    "tables", "compiles", "animations", "shaping", "nested", "embed", "paged",
+    "raster", "access", "fallback", "float_wrap", "bidi_layout", "snap",
+    "align_last", "raise", "groups", "smil", "foreign", "run_pictures",
+    "wavy", "relief", "vp_edges", "root_edges", "hit_shapes", "item_text",
+    "compact",
+]
 default = true
 
 [[variant]]
 name = "panel"
-features = ["panel"]
+features = []
 
 # The WPT reftest oracle. Reads a
 # batch of case records on `cases`, one a line, and answers one verdict

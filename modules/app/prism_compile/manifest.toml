@@ -13,6 +13,13 @@ hardware_targets = ["bcm2712", "wasm", "linux"]
 [build]
 opt_level = "z"
 
+# One build, with the complex shapers (`shape.rs`): it shapes a document's
+# text to know its glyphs. A feature is a variant's to name.
+[[variant]]
+name = "whole"
+features = ["shaping"]
+default = true
+
 # Prism's document compiler: an application's
 # HTML and a CSS subset in, a document image out, read in place by
 # prism_session. It runs at build time as Prism's `prism_compile` stack, the

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="920" height="470" viewBox="0 0 920 470" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
   <title id="t">One engine, admitted in tiers</title>
-  <desc id="d">Prism is one set of shared no_std cores built in two tier profiles. The panel profile targets a microcontroller driving a panel: one device pixel ratio, a 120 KiB session state, trees of 128 nodes, documents compiled ahead of time and read in place from flash, and a draw list sent to the panel driver. The interactive profile targets Linux and the browser: up to three device pixel ratios, frames up to 3840 device pixels wide, a 4 MiB session state, trees of 256 nodes, documents compiled ahead or while running, and frames rasterised in bands by the session. An image compiled for the panel profile is admitted by an interactive session; an interactive image is refused by a panel session, naming what it lacks.</desc>
+  <desc id="d">Prism is one set of shared no_std cores built in two tier profiles. The panel profile targets a microcontroller driving a panel: one device pixel ratio, a 14 KiB session state, trees of 128 nodes, documents compiled ahead of time and read in place from flash, and a draw list sent to the panel driver. The interactive profile targets Linux and the browser: up to three device pixel ratios, frames up to 3840 device pixels wide, a 48 KiB session state, trees of 256 nodes, documents compiled ahead or while running, and frames rasterised in bands by the session. An image compiled for the panel profile is admitted by an interactive session; an interactive image is refused by a panel session, naming what it lacks.</desc>
 
   <style>
     .band  { fill: #7d8590; font-size: 11px; letter-spacing: 2.2px; text-anchor: middle; }
@@ -64,8 +64,8 @@
   <line class="rule" x1="18" y1="338" x2="418" y2="338"/>
   <line class="rule" x1="502" y1="338" x2="902" y2="338"/>
   <text class="cell" x="460" y="360">Session state</text>
-  <text class="cell" x="218.0" y="360">120 KiB</text>
-  <text class="cell" x="702.0" y="360">4 MiB</text>
+  <text class="cell" x="218.0" y="360">14 KiB</text>
+  <text class="cell" x="702.0" y="360">48 KiB</text>
   <line class="rule" x1="18" y1="374" x2="418" y2="374"/>
   <line class="rule" x1="502" y1="374" x2="902" y2="374"/>
   <text class="cell" x="460" y="396">Capabilities</text>

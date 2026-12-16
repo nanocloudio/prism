@@ -37,7 +37,7 @@
 //! rebuilt for the next frame.
 
 use super::draw::{Arr, Rect, FX};
-#[cfg(not(feature = "panel"))]
+#[cfg(feature = "snap")]
 use super::layout::Intent;
 use super::layout::{Dir, Scrolls, Tree, Windows, Work, NONE, NO_X, NO_Y};
 
@@ -154,7 +154,7 @@ pub struct Interaction {
     pub time: super::anim::Timeline,
     /// Scroll offsets bound to the model and said to the application
     /// (`snap.rs`).
-    #[cfg(not(feature = "panel"))]
+    #[cfg(feature = "snap")]
     pub bound: super::layout::Bindings,
 }
 
@@ -334,7 +334,7 @@ impl Interaction {
                     }
                     self.scrolling = self.drag_key;
                     // Nothing snaps while the drag holds (`snap.rs`).
-                    #[cfg(not(feature = "panel"))]
+                    #[cfg(feature = "snap")]
                     {
                         self.scrolls.intent = Intent {
                             key: self.drag_key,
@@ -350,7 +350,7 @@ impl Interaction {
                     out.activated = hit;
                 }
                 // A drag's end snaps where it left the container.
-                #[cfg(not(feature = "panel"))]
+                #[cfg(feature = "snap")]
                 if self.scrolls.intent.hold {
                     self.scrolls.intent.hold = false;
                     out.repaint = true;
@@ -361,7 +361,7 @@ impl Interaction {
                 self.dragging = false;
             }
             KIND_CANCEL => {
-                #[cfg(not(feature = "panel"))]
+                #[cfg(feature = "snap")]
                 if self.scrolls.intent.hold {
                     self.scrolls.intent.hold = false;
                     out.repaint = true;
@@ -414,7 +414,7 @@ impl Interaction {
         if self.scroll_to(t, key, x + dx, y + dy) {
             out.repaint = true;
             self.scrolling = key;
-            #[cfg(not(feature = "panel"))]
+            #[cfg(feature = "snap")]
             {
                 self.scrolls.intent = Intent {
                     key,

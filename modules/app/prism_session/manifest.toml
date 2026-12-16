@@ -53,12 +53,18 @@ params = [
 # compiler resolves bidi levels, `document::N_LEVELS`).
 [[variant]]
 name = "interactive"
-features = ["session"]
+features = [
+    "tables", "compiles", "animations", "shaping", "nested", "embed", "paged",
+    "raster", "access", "fallback", "float_wrap", "bidi_layout", "snap",
+    "align_last", "raise", "groups", "smil", "foreign", "run_pictures",
+    "wavy", "relief", "vp_edges", "root_edges", "hit_shapes", "item_text",
+    "compact", "session",
+]
 default = true
 
 [[variant]]
 name = "panel"
-features = ["panel", "session"]
+features = ["session"]
 # A panel keeps one document image, works layout out in its draw stream and
 # publishes no accessibility tree.
 [variant.capacities.heap_per_param]
