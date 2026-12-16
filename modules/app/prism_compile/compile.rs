@@ -907,6 +907,10 @@ pub struct C {
     /// The tier profile the image is compiled for (`profile.rs`): the
     /// session capacities it must fit.
     pub profile: Profile,
+    /// That profile as it is named, before what the session the image is
+    /// for has (`set_capacities`, `set_holds`) narrowed it: which of the
+    /// two a refusal is for.
+    named: Profile,
     /// What the session the image is for holds of each capacity, where its
     /// graph or its call says (`set_capacities`, `set_holds`; else no
     /// bound): at most this and the profile's.
@@ -914,6 +918,11 @@ pub struct C {
     /// The capabilities the document needs (`profile::CAP_*`), recorded in
     /// the image (`H_NEEDS`).
     pub needs: u32,
+    /// Whether a box that scrolls has a `scroll-snap-type`, and where the
+    /// first `scroll-snap-align` stands: scrolls snap only where a document
+    /// has both, so only then does it need `CAP_SNAP`.
+    snap_type: bool,
+    snap_align: Option<u32>,
     /// The draw consumer's operations (`ops` param, `video_draw::OP_*`;
     /// every one by default). What it lacks is lowered (pictures baked,
     /// `currentColor` resolved) or refused where it stands.
@@ -1216,8 +1225,10 @@ impl C {
         self.body_bg = None;
         self.body_bg_cond = false;
         self.profile = profile::INTERACTIVE;
+        self.named = profile::INTERACTIVE;
         self.held = [u32::MAX; profile::CAPACITIES];
         self.needs = 0;
+        (self.snap_type, self.snap_align) = (false, None);
         self.ops = vd::OPS_ALL;
         self.layer_depth = 0;
         self.nmedia = 0;
@@ -1238,7 +1249,7 @@ impl C {
             return;
         }
         match profile::by_name(v) {
-            Some(p) => self.profile = p,
+            Some(p) => (self.profile, self.named) = (p, p),
             None => self.error(u32::MAX, msg!(b"`profile` is `panel` or `interactive`")),
         }
     }
@@ -1286,8 +1297,8 @@ impl C {
     /// Whether a figure of the profile the image is held to, `cap`, is the
     /// session's own, below what its profile has.
     fn sessions(&self, cap: u32) -> bool {
-        let own = profile::by_id(self.profile.id).map(|p| profile::capacities(&p));
-        own.is_some_and(|own| own.iter().zip(&self.held).any(|(&p, &h)| h == cap && h < p))
+        let own = profile::capacities(&self.named);
+        own.iter().zip(&self.held).any(|(&p, &h)| h == cap && h < p)
     }
 
     /// The `ops` param: the operations the draw consumer declares (its
@@ -1330,12 +1341,23 @@ impl C {
         self.dw(b"\n");
     }
 
+    /// Record that the document needs capability `cap`, for `what` at
+    /// `pos`; `false`, and refused there, where the profile lacks it.
+    pub(super) fn takes(&mut self, pos: u32, cap: u32, what: &[u8]) -> bool {
+        self.needs |= cap;
+        let has = self.profile.has(cap);
+        if !has {
+            self.lacks(pos, cap, what);
+        }
+        has
+    }
+
     /// Refuse what needs capability `cap`, which the profile lacks,
     /// naming both: "the `panel` profile lacks `tables`: it lays out no
     /// tables"; or the session, where its profile has it.
     fn lacks(&mut self, pos: u32, cap: u32, what: &[u8]) {
         self.err(pos);
-        if profile::by_id(self.profile.id).is_some_and(|p| p.has(cap)) {
+        if self.named.has(cap) {
             self.dw(b"the session lacks `");
         } else {
             self.dw(b"the `");
@@ -7176,15 +7198,12 @@ impl C {
             self.els[e].st_rtl = rtl;
             // A right-to-left flex, grid or table container's items are
             // its left-to-right placement mirrored (`layout.rs`, `mirror`):
-            // not on a panel, nor with what that would place wrongly, an
-            // item with an `auto` inline margin (checked with its rows) or
-            // one out of flow (its static position).
+            // not with what that would place wrongly, an item with an
+            // `auto` inline margin (checked with its rows) or one out of
+            // flow (its static position).
             let flow = |k: u8| matches!(k, K_ROW | K_COLUMN | K_GRID | K_STACK);
-            if rtl
-                && !matches!(el.kind, K_TEXT | K_BLOCK | K_BOX | K_IMAGE | K_RUN | K_EACH)
-                && self.profile.id == profile::PANEL.id
-            {
-                self.error(el.pos, msg!(b"the `panel` profile does not mirror a flex, grid or table container whose `direction` is `rtl` (its own or inherited)"));
+            if rtl && (flow(el.kind) || el.kind == K_TABLE) {
+                self.takes(el.pos, profile::CAP_BIDI_LAYOUT, msg!(b"it does not mirror a flex, grid or table container whose `direction` is `rtl` (its own or inherited)"));
             }
             let parent_rtl = parent != NO && self.els[parent as usize].st_rtl;
             // Over-constrained in a right-to-left block: `right` wins (CSS
@@ -7324,10 +7343,7 @@ impl C {
                                 row.text_align = row.text_align & TAL_MASK | t;
                                 row.mask |= M_TEXT;
                             }
-                        } else if inherit_fg
-                            && prop == b"text-align-last"
-                            && self.profile.id != profile::PANEL.id
-                        {
+                        } else if inherit_fg && prop == b"text-align-last" {
                             if let Some(t) = text_align_last(self.bytes(decl.val), rtl) {
                                 last_row(&mut row, t);
                             }
@@ -8365,9 +8381,20 @@ impl C {
             {
                 // Its lines go in the bands the floats leave, one line
                 // height for all (`block.rs` `Wrap`).
-                match self.wrap_refusal(ci as u16) {
-                    Some(why) => self.error(ce.pos, why),
-                    None => n.1 += 1,
+                if self.profile.has(profile::CAP_FLOAT_WRAP) {
+                    match self.wrap_refusal(ci as u16) {
+                        Some(why) => self.error(ce.pos, why),
+                        None => {
+                            self.needs |= profile::CAP_FLOAT_WRAP;
+                            n.1 += 1;
+                        }
+                    }
+                } else {
+                    self.lacks(
+                        ce.pos,
+                        profile::CAP_FLOAT_WRAP,
+                        msg!(b"text beside a float would wrap around it: give the text `clear` or `display: flow-root`"),
+                    );
                 }
             }
         }
@@ -8468,11 +8495,11 @@ impl C {
     }
 
     /// Why block of text `t` beside floats is not laid out around them:
-    /// the session's lines beside floats are all the block's line height,
-    /// and not on a panel; `None` where it is.
+    /// the session's lines beside floats are all the block's line height;
+    /// `None` where it is.
     fn wrap_refusal(&mut self, t: u16) -> Option<&'static [u8]> {
         let el = self.els[t as usize];
-        if self.profile.id == profile::PANEL.id || el.kind != K_TEXT {
+        if el.kind != K_TEXT {
             return Some(msg!(b"text beside a float would wrap around it, which Prism does not do yet: give the text `clear` or `display: flow-root`"));
         }
         let atoms = self.atom_in(t);
@@ -8890,7 +8917,7 @@ impl C {
             dash
         };
         row.st.border_set |= dash << 4;
-        self.check_corners(e, &b, &row, relief);
+        self.check_corners(&b, &row, relief);
         b.base = Some(row);
         b
     }
@@ -8900,9 +8927,9 @@ impl C {
     /// different colours meet and one is `inset` or `outset`, the reference engine draws
     /// a side at a time (`layout::relief`, only where every side is one
     /// of them, one width, top and left one colour and right and bottom
-    /// another, and not on the panel); where two one-pixel `solid` sides
+    /// another); where two one-pixel `solid` sides
     /// meet, the corner's pixel is one side's (Prism mixes them).
-    fn check_corners(&mut self, e: u16, b: &BPlan, row: &Row, relief: bool) {
+    fn check_corners(&mut self, b: &BPlan, row: &Row, relief: bool) {
         let w = row.st.border.v;
         let c = row.st.border_color;
         let set = row.st.border_set & 15;
@@ -8935,12 +8962,6 @@ impl C {
                     self.error(
                         pos,
                         msg!(b"an `inset` or `outset` border whose sides meet in another style, width or colour is not drawn as the browser draws its corners: Prism draws them where all sides are `inset` or `outset`, one width, top and left one colour, right and bottom another"),
-                    );
-                } else if self.profile.id == profile::PANEL.id && !self.tag_is(e, b"iframe") {
-                    // (An iframe is refused there already: no `nested`.)
-                    self.error(
-                        pos,
-                        msg!(b"an `inset` or `outset` border's corners are not drawn as the browser draws them on this profile"),
                     );
                 } else {
                     continue;
@@ -9426,11 +9447,9 @@ impl C {
                 ),
             },
             // Its last line's and those a forced break ends (`inline.rs`
-            // `align`); not on a panel.
+            // `align`).
             "text-align-last" => match text_align_last(v, self.els[e as usize].st_rtl) {
-                // A panel's session reads none (`auto` is its own).
-                Some(0) if self.profile.id == profile::PANEL.id => {}
-                Some(t) if self.profile.id != profile::PANEL.id => last_row(row, t),
+                Some(t) => last_row(row, t),
                 // As before it was admitted (the catalog is full).
                 _ => bad(self, msg!(b"this property is not admitted: ")),
             },
@@ -9925,9 +9944,8 @@ impl C {
                     bad(self, msg!(b"unknown alignment for "));
                 }
             }
-            // Viewport units resolved by the session (`vp_edge`): not on a
-            // panel (no bytes for it there) nor on pages, whose viewport
-            // The reference browser takes otherwise.
+            // Viewport units resolved by the session (`vp_edge`): not on
+            // pages, whose viewport the reference browser takes otherwise.
             "padding" | "margin" => match sides(v, p == b"margin", self.vp_edges()) {
                 Some(e) => {
                     let to = if p == b"padding" {
@@ -10077,10 +10095,9 @@ impl C {
             }
             // A length raises it off the baseline; a percentage is of its
             // own `line-height` (CSS 2 §10.8.1). The session lifts it by
-            // `Ext::raise`, which a panel does not hold.
+            // `Ext::raise`.
             "vertical-align"
                 if (atom || kind == K_RUN && self.els[e as usize].elems == 0)
-                    && self.profile.id != profile::PANEL.id
                     && self.raise_of(e, v).is_some() =>
             {
                 row.mask |= M_ALIGN | M_RAISE;
@@ -10170,20 +10187,20 @@ impl C {
                 ),
             },
             // Right to left, the origin is at the right (`layout.rs`,
-            // `scroll_ends`), which the panel's session does not hold.
-            "overflow" | "overflow-x" | "overflow-y" | "overflow-inline" | "overflow-block"
-                if self.profile.id == profile::PANEL.id
-                    && self.els[e as usize].st_rtl
-                    && v.split(|&c| c == b' ').any(|w| w == b"auto" || w == b"scroll") =>
-            {
-                bad(
-                    self,
-                    msg!(b"the `panel` profile does not scroll a container whose `direction` is `rtl` (its scroll origin is at the right): "),
-                );
-            }
+            // `scroll_ends`).
             // A static fact (`layout_of`), applied whole by each
             // unconditional declaration of it.
             "overflow" | "overflow-x" | "overflow-y" | "overflow-inline" | "overflow-block" => {
+                if self.els[e as usize].st_rtl
+                    && v.split(|&c| c == b' ').any(|w| w == b"auto" || w == b"scroll")
+                    && !self.takes(
+                        d.pos,
+                        profile::CAP_BIDI_LAYOUT,
+                        msg!(b"it does not scroll a container whose `direction` is `rtl` (its scroll origin is at the right)"),
+                    )
+                {
+                    return;
+                }
                 if row.cond.is_none() {
                     self.overflow_row(e, d.pos, row);
                 }
@@ -10192,19 +10209,17 @@ impl C {
                 b"overscroll-behavior overscroll-behavior-x overscroll-behavior-y overscroll-behavior-inline overscroll-behavior-block scrollbar-width",
                 p,
             ) => {}
-            // A static fact too (`scrolling`), but not on a panel.
-            "scroll-snap-type" => {
-                if self.profile.id == profile::PANEL.id && v != b"none" {
-                    bad(self, msg!(b"the `panel` profile does not snap scrolls: "));
-                }
-            }
+            // A static fact too (`scrolling`).
+            "scroll-snap-type" => {}
             _ if words(
                 b"scroll-snap-align scroll-snap-stop scroll-padding scroll-margin scroll-padding-top scroll-padding-right scroll-padding-bottom scroll-padding-left scroll-margin-top scroll-margin-right scroll-margin-bottom scroll-margin-left",
                 p,
             ) => {
-                if self.profile.id == profile::PANEL.id {
-                    bad(self, msg!(b"the `panel` profile does not snap scrolls: "));
-                } else if !snap_row(p, v, row) {
+                let ok = snap_row(p, v, row);
+                if ok && p == b"scroll-snap-align" && row.snap_align != SNAP_NONE {
+                    self.snap_align.get_or_insert(d.pos);
+                }
+                if !ok {
                     bad(
                         self,
                         msg!(b"`scroll-snap-align` is one or two of `none`, `start`, `end` and `center`, `scroll-snap-stop` `normal` or `always`, `scroll-padding` px or `auto` and `scroll-margin` px, one to four: "),
@@ -10213,12 +10228,12 @@ impl C {
             }
             // How a scroll container moves when the model sets its offset
             // (`snap.rs`), and whether it or a box in it anchors
-            // (CSS Scroll Anchoring 1). Not on a panel, which binds no
-            // offsets: as written there.
+            // (CSS Scroll Anchoring 1). Without `snap` a session binds no
+            // offsets and anchors nothing, as it does with no declaration:
+            // the document needs nothing for either.
             "scroll-behavior" | "overflow-anchor"
-                if self.profile.id != profile::PANEL.id && snap_row(p, v, row) => {}
-            // The panel anchors nothing, as it does with no declaration.
-            "overflow-anchor" if self.profile.id == profile::PANEL.id && matches!(as_word(v), "auto" | "none") => {}
+                if self.profile.has(profile::CAP_SNAP) && snap_row(p, v, row) => {}
+            "overflow-anchor" if !self.profile.has(profile::CAP_SNAP) && matches!(as_word(v), "auto" | "none") => {}
             "overflow-anchor" => bad(self, msg!(b"`overflow-anchor` is `auto` or `none`: ")),
             // Prism's scrollbars are overlay scrollbars, which take no
             // space, so a gutter is never reserved (CSS Overflow 4 §6.1).
@@ -10358,8 +10373,13 @@ impl C {
                 // A shape and its reference box, either first; or the box
                 // alone; or a `<clipPath>` by `url()`.
                 let (cb, v) = clip_box(v);
-                if cb != 0 && !self.profile.rasterises {
-                    bad(self, msg!(b"a `clip-path` reference box other than the border box is not drawn on a profile whose session does not rasterise (a panel): "));
+                if cb != 0
+                    && !self.takes(
+                        d.pos,
+                        profile::CAP_GROUPS,
+                        msg!(b"a `clip-path` reference box other than the border box"),
+                    )
+                {
                     return;
                 }
                 if starts_ci(v, b"url(") && cb == 0 {
@@ -10661,7 +10681,7 @@ impl C {
     /// Whether a margin or padding may be a viewport-percentage length
     /// (`edge_vp`).
     fn vp_edges(&self) -> bool {
-        self.profile.id != profile::PANEL.id && !self.paged
+        !self.paged
     }
 
     /// Grid rows: a fixed `grid-auto-rows`, or the cell's width plus what
@@ -11201,6 +11221,7 @@ impl C {
         if uy == OV_HIDDEN {
             bits |= VP_NO_Y;
         }
+        self.snap_type |= bits & (VP_SNAP_X | VP_SNAP_Y) != 0;
         if bits != 0 {
             row.mask |= M_OVERFLOW;
             row.overflow = bits;
@@ -11274,14 +11295,6 @@ impl C {
             self.error(
                 self.els[h as usize].pos,
                 msg!(b"`html`'s padding or border above or below with a `height` on `html` is not laid out yet"),
-            );
-        }
-        // The panel's session leaves the viewport's end at `body`'s
-        // margin (no bytes for it there).
-        if self.profile.id == profile::PANEL.id && self.root_pad[2] != 0 {
-            self.error(
-                self.els[h as usize].pos,
-                msg!(b"`html`'s padding or border below is not laid out on the `panel` profile"),
             );
         }
     }
@@ -11563,15 +11576,16 @@ impl C {
             rec[N_SOURCE] = IMG_PICTURE;
             put32(rec, N_IMAGE, el.pic as u32);
             let p = self.pics[el.pic as usize];
-            if p.raster && !self.profile.rasterises {
-                // A panel's session decodes none; its driver draws
-                // the list from buffers (`draw_bytes`) no image at natural
-                // size is sure to fit, and no decoder serves the panel.
-                self.error(
+            // A session without `raster` decodes none: its driver draws the
+            // list from buffers (`draw_bytes`) no image at natural size is
+            // sure to fit.
+            if p.raster
+                && self.takes(
                     el.pos,
-                    msg!(b"a raster image is not drawn on a profile whose session does not rasterise (a panel: its driver draws the list, and no decoder serves it); lay it out with `placeholders: images`"),
-                );
-            } else if p.raster {
+                    profile::CAP_RASTER,
+                    msg!(b"a raster image; lay it out with `placeholders: images`"),
+                )
+            {
                 // Its pixels: a resource the session has decoded,
                 // one for each URL.
                 let url = self.bytes(p.path);
@@ -12277,6 +12291,13 @@ impl C {
                 self.f.npacks as u32,
                 0,
             );
+        } else if self.f.npacks > 1
+            && !self.takes(
+                u32::MAX,
+                profile::CAP_FALLBACK,
+                msg!(b"`fonts` names more than one glyph pack"),
+            )
+        {
         } else if self.f.npacks > p.max_faces {
             self.over_profile(
                 u32::MAX,
@@ -12285,8 +12306,22 @@ impl C {
                 p.max_faces,
             );
         }
-        // How sharply the profile draws: at one ratio, only 1x is built.
-        if p.sharpness == profile::SHARP_ONE && (self.f.nscales != 1 || self.f.scales[0] != 8) {
+        // A session loads every pack the image names, drawn from or not.
+        if self.errors == 0 && self.f.pictured() {
+            self.takes(
+                u32::MAX,
+                profile::CAP_RUN_PICTURES,
+                msg!(b"a glyph pack of pictures (`format: picture`, COLR)"),
+            );
+        }
+        // Scrolls snap (`Tree::snap_all`) where something that scrolls has
+        // a type and something has an alignment.
+        self.snap_type |= self.viewport & (VP_SNAP_X | VP_SNAP_Y) != 0;
+        if let Some(at) = self.snap_align.filter(|_| self.snap_type) {
+            self.takes(at, profile::CAP_SNAP, msg!(b"it does not snap scrolls"));
+        }
+        // At one ratio, only 1x is built.
+        if p.max_scale == 1 && (self.f.nscales != 1 || self.f.scales[0] != 8) {
             self.err(u32::MAX);
             self.dw(b"the `");
             self.dw(profile::name(&p));
@@ -12503,7 +12538,6 @@ impl C {
         }
         put32(h, H_FONTS, fonts_off as u32);
         put32(h, H_FONTS_LEN, fonts_len as u32);
-        h[H_PROFILE] = self.profile.id;
         h[H_VIEWPORT] = self.viewport;
         // Its margin below moves nothing (as the reference browser: the viewport scrolls
         // to `html`'s border box).
@@ -13226,9 +13260,9 @@ impl C {
             // baked at the profile's ratios.
             let mut as_paths = false;
             let (vw, vh) = (fw as f64, fh as f64);
-            // SMIL runs where the profile animates paint.
-            self.svg.smil_ok = self.profile.has(profile::CAP_ANIMATIONS)
-                && self.profile.animates & profile::ANIM_PAINT != 0;
+            // SMIL runs where the session runs it and its timeline.
+            const SMIL: u32 = profile::CAP_ANIMATIONS | profile::CAP_SMIL;
+            self.svg.smil_ok = self.profile.has(SMIL);
             (self.svg.box_mask, self.svg.box_alpha) = (p.wrap, false);
             self.svg.css_layer = p.css && !p.wrap;
             self.svg.vec_final = false;
@@ -13279,17 +13313,20 @@ impl C {
                 self.record_vectors(k);
                 as_paths = self.svg.nvshapes == 0 || self.vec_pics[k].1 > 0;
                 if self.svg.smil_n > 0 {
-                    self.needs |= profile::CAP_ANIMATIONS;
+                    self.needs |= SMIL;
                 }
                 if let Some((_, _, a, b)) = file.filter(|_| self.svg.smil_n == 0) {
                     self.pack_ref(k, (fw as f64, fh as f64), (src_at, src_end), (a, b));
                 }
             }
-            // A profile that draws pictures at run time draws one kept as
-            // paths at any size: a ratio too large to bake (an SVG
-            // document's root at its viewport) is left to the paths. A
-            // panel bakes every picture, so its canvas stays the limit.
-            let paths_only = as_paths && self.profile.sharpness == profile::SHARP_RUNTIME;
+            // Where pictures are drawn at run time one kept as paths is
+            // drawn at any size: a ratio too large to bake (an SVG
+            // document's root at its viewport) is left to the paths.
+            // Elsewhere each is baked too, so its canvas stays the limit:
+            // a graph may not say (`ops`) that its consumer draws no paths.
+            // No need is recorded: every session sends the paths, and
+            // whether they are drawn is its consumer's.
+            let paths_only = as_paths && self.profile.has(profile::CAP_RUN_PICTURES);
             if p.css && p.scaled != 0 && !paths_only {
                 match self.svg.vec_err.filter(|_| p.wrap) {
                     // Where its `<mask>` is not drawn.

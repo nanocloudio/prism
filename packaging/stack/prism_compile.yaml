@@ -33,7 +33,7 @@ params:
     default: "1"
   # The tier profile the image is compiled for (`panel` or `interactive`,
   # modules/common/profile.rs): the capacities of the session that will
-  # run it. A session refuses an image compiled for a larger profile.
+  # run it. A session refuses an image that needs more than it has.
   profile:
     type: string
     default: interactive

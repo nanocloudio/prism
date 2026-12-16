@@ -1277,8 +1277,8 @@ impl Tree {
 
     /// Item `k` of block `root`'s stream.
     fn item(&self, root: usize, k: u32) -> Ch {
-        let first = self.nodes.near(root).item0 as usize;
-        *self.shaped.items.near(first + k as usize)
+        let first = self.nodes[root].item0 as usize;
+        self.shaped.items[first + k as usize]
     }
 
     /// Item `k`'s advance on a line `w` fx wide (an atomic inline's
@@ -1289,8 +1289,8 @@ impl Tree {
             let m = self.ext_of(c.node as usize).margin;
             return self.atom_box(wk, c.node as usize, w).0 + m[1] + m[3];
         }
-        let first = self.nodes.near(root).item0 as usize;
-        *self.shaped.adv.near(first + k as usize)
+        let first = self.nodes[root].item0 as usize;
+        self.shaped.adv[first + k as usize]
     }
 
     /// Item `k`'s advance when it starts `at` fx from the content box's
@@ -1350,12 +1350,7 @@ impl Tree {
     fn gap(&self, root: usize, l: &Line, idx: u32, w: i32) -> i32 {
         // Beside floats, its band's.
         let w = w.min(l.avail);
-        #[cfg(feature = "align_last")]
         if self.align(root, l) != TextAlign::Justify || l.width >= w {
-            return 0;
-        }
-        #[cfg(not(feature = "align_last"))]
-        if self.nodes[root].text_align != TextAlign::Justify || !l.soft || l.width >= w {
             return 0;
         }
         let space = |k: u32| {
@@ -2025,15 +2020,9 @@ impl Tree {
     }
 
     /// How far `vertical-align` raises node `n` off its line's baseline
-    /// (`Ext::raise`; none without `raise`).
+    /// (`Ext::raise`).
     fn raise(&self, n: usize) -> i32 {
-        #[cfg(feature = "raise")]
-        return self.ext_of(n).raise;
-        #[cfg(not(feature = "raise"))]
-        {
-            let _ = n;
-            0
-        }
+        self.ext_of(n).raise
     }
 
     /// The height of block `root`'s strut: its own `line-height`.
@@ -2165,7 +2154,6 @@ impl Tree {
     /// last line or one a forced break ends by `text-align-last` where it
     /// is set, else as `text-align` with `justify` as start (CSS Text 3
     /// §7.2, as the reference browser).
-    #[cfg(feature = "align_last")]
     fn align(&self, root: usize, l: &Line) -> TextAlign {
         let n = &self.nodes[root];
         if l.soft {
@@ -2194,11 +2182,7 @@ impl Tree {
                 0
             };
         }
-        #[cfg(feature = "align_last")]
-        let a = self.align(root, l);
-        #[cfg(not(feature = "align_last"))]
-        let a = self.nodes[root].text_align;
-        match a {
+        match self.align(root, l) {
             TextAlign::Center => free / 2,
             TextAlign::End => free,
             TextAlign::Start | TextAlign::Justify => 0,
@@ -2372,8 +2356,6 @@ impl Tree {
                     continue;
                 }
                 let c = Rgba(d.color[0], d.color[1], d.color[2], d.color[3]);
-                // Without `wavy` the compiler refuses them.
-                #[cfg(feature = "wavy")]
                 if d.dash == super::super::document::DASH_WAVY {
                     let line = Rect::px(left, base + top, right - left, h);
                     super::super::draw::wavy_line(list, line, clip, origin, lt, c);

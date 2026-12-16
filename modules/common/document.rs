@@ -26,12 +26,11 @@
 //! media     the media elements and the resources it loads (below)
 //! ```
 //!
-//! Header: magic `PDIB`; the clear colour, focus ring colour and focus ring
+//! Header: magic `PDIC`; the clear colour, focus ring colour and focus ring
 //! width (fx); node and row counts; each section's offset and length; the
 //! admission facts, the capabilities the document needs and what it needs
-//! of each capacity given each template's `data-max` (`H_CAPACITIES`); the
-//! tier profile it was compiled for (`profile.rs`); and the device pixel
-//! ratios it was compiled for.
+//! of each capacity given each template's `data-max` (`H_CAPACITIES`); and
+//! the device pixel ratios it was compiled for.
 //!
 //! Fonts: `[faces u8][fonts u8][0 u16]`, then each face's pack
 //! digest (the SHA-256 of the font file it was baked from, 32 bytes; a
@@ -104,7 +103,7 @@ use fixed::Slice;
 
 /// The format and, in its last character, the version: a reader takes only
 /// its own (`Doc::parse`).
-pub const MAGIC: [u8; 4] = *b"PDIB";
+pub const MAGIC: [u8; 4] = *b"PDIC";
 pub const NO: u16 = 0xFFFF;
 
 // --- Header ----------------------------------------------------------------
@@ -134,9 +133,6 @@ pub const H_ROW_LIST: usize = 52;
 pub const H_ROWS_LEN: usize = 56;
 pub const H_FONTS: usize = 60;
 pub const H_FONTS_LEN: usize = 64;
-/// The tier profile's id (u8). A session admits the image by it, the needs
-/// and the capacities (`profile::admit`).
-pub const H_PROFILE: usize = 68;
 /// What the viewport (the root scroller, CSS Overflow 3 §3.3) takes from
 /// the root's or `body`'s `overflow`, `overscroll-behavior` and
 /// `scrollbar-width`: 0 is CSS's initial `visible`, which the viewport
@@ -2114,7 +2110,10 @@ pub const X_NEG: u8 = 0x33;
 /// Deepest expression stack an image may need.
 pub const X_STACK: usize = 8;
 
-/// FNV-1a, as model keys and command verbs are named (`model::key`).
+/// FNV-1a, as model keys and command verbs are named (`model::key`). A
+/// call: inlined in a frame's digest, its one use in a small session, its
+/// loop came out a seventh longer.
+#[inline(never)]
 pub const fn fnv(name: &[u8]) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     let mut i = 0;
@@ -2327,11 +2326,6 @@ impl<'a> Doc<'a> {
     /// The focus ring's width in fx.
     pub fn focus_width(&self) -> i32 {
         u32_at(&self.b, H_FOCUS_WIDTH) as i32
-    }
-
-    /// The id of the tier profile the image was compiled for.
-    pub fn profile(&self) -> u8 {
-        self.b[H_PROFILE]
     }
 
     /// The capabilities the document needs (`profile::CAP_*`).

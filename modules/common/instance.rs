@@ -23,10 +23,8 @@ use super::layout::{
     Align, Ext, Kind, Node, Position, Size, TextAlign, Tree, Unbroken, WhiteSpace, Windows, Work,
     NONE, PE_AUTO, PE_INHERIT, PE_NONE,
 };
-#[cfg(feature = "item_text")]
 use super::model::utf8_prefix;
 use super::model::Model;
-#[cfg(feature = "item_text")]
 use super::profile::C_ITEM_TEXT;
 use super::shape::Face;
 
@@ -782,7 +780,6 @@ fn visit(
                     .item(env.list, env.index.max(0) as usize, src as usize);
                 // As much as the document was admitted for, where a model
                 // holds more.
-                #[cfg(feature = "item_text")]
                 let s = at(s, ..utf8_prefix(s, doc.capacity(C_ITEM_TEXT) as usize));
                 t.text_node(parent, out, s)
             }
@@ -814,7 +811,13 @@ fn visit(
 /// px layout viewport: the surface this instance is built for.
 fn viewport_units(s: &mut Style, w: i32, h: i32) {
     let wh = (w, h);
-    if s.mask & (M_MAIN | M_LIMITS | M_POS | M_PAD | M_MARGIN) == 0 {
+    if s.mask & M_PAD != 0 {
+        vp_edges(&mut s.pad.v, wh);
+    }
+    if s.mask & M_MARGIN != 0 {
+        vp_edges(&mut s.margin.v, wh);
+    }
+    if s.mask & (M_MAIN | M_LIMITS | M_POS) == 0 {
         return;
     }
     vp_sz(&mut s.size, wh);
@@ -827,8 +830,12 @@ fn viewport_units(s: &mut Style, w: i32, h: i32) {
     for z in &mut s.offset {
         vp_sz(z, wh);
     }
-    #[cfg(feature = "vp_edges")]
-    for v in s.pad.v.iter_mut().chain(&mut s.margin.v) {
+}
+
+/// `vp_sz` of the sides of a margin or padding that are such lengths
+/// (`vp_edge`).
+fn vp_edges(sides: &mut [i32; 4], wh: (i32, i32)) {
+    for v in sides {
         let u = v.wrapping_sub(VP_EDGE) as u32;
         if u < 4 << 26 {
             let mut z = Sz {
@@ -998,7 +1005,6 @@ fn apply(n: &mut Node, x: &mut Ext, s: &Style) -> bool {
             x.clear = s.float_clear >> 2 & 3;
         }
     }
-    #[cfg(feature = "raise")]
     if m & M_RAISE != 0 {
         x.raise = s.raise;
     }
@@ -1039,16 +1045,10 @@ fn apply(n: &mut Node, x: &mut Ext, s: &Style) -> bool {
     }
     if m & M_TEXT != 0 {
         // Not where only `text-align-last` is set (`TA_KEEP`).
-        #[cfg(feature = "align_last")]
         let align = s.text & TX_ALIGN != 0 && s.text_align & TA_KEEP == 0;
-        #[cfg(not(feature = "align_last"))]
-        let align = s.text & TX_ALIGN != 0;
         if align {
             // Its side; `text-align-last` rides in the bits above.
-            #[cfg(feature = "align_last")]
             let side = s.text_align & 3;
-            #[cfg(not(feature = "align_last"))]
-            let side = s.text_align & !TA_RTL;
             n.text_align = match side {
                 TA_CENTER => TextAlign::Center,
                 TA_END => TextAlign::End,
@@ -1057,7 +1057,6 @@ fn apply(n: &mut Node, x: &mut Ext, s: &Style) -> bool {
             };
             n.dir = (s.text_align & TA_RTL != 0) as u8;
         }
-        #[cfg(feature = "align_last")]
         if s.text & TX_LAST != 0 {
             n.align_last = s.text_align >> TAL_SHIFT & 7;
         }

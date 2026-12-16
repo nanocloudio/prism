@@ -24,7 +24,7 @@ holds is its graph's to say, as params.
 | Document | compiled ahead, read in place from flash | compiled ahead, or while running |
 | Images | 4, up to 32 px a side | 16, up to 256 px a side |
 | Media elements | 1 | 2 |
-| Capabilities | text, media | tables, text, compiles, media, animations, shaping, nesting, embeds, paged media |
+| Capabilities | text, media, nesting, embeds | the panel's, and all the others but `paged` |
 
 The values come from `modules/common/profile.rs`, which is the source of truth.
 
@@ -80,7 +80,11 @@ builds for: 192 KiB for Thumb, 224 KiB for AArch64 and 264 KiB for wasm. A
 build that grows past its ceiling fails.
 
 The capabilities are `tables`, `text`, `compiles`, `media`, `script`, `cells`,
-`animations`, `shaping`, `nested`, `embed` and `paged`. `compiles` is the
+`animations`, `shaping`, `nested`, `embed`, `paged`, `raster`, `fallback`,
+`float_wrap`, `bidi_layout`, `snap`, `groups`, `smil` and `run_pictures`. Every
+build has `text`, `media`, `nested` and `embed`. `paged` belongs to the command
+line and the conformance runner: no session draws pages, and each refuses an
+image laid out in them by that name. `compiles` is the
 session's side of asking a compiler for an image while it runs. The compiler is
 never part of the session.
 
@@ -105,32 +109,32 @@ twice:
 page.html:9:3: error: a document draws more different gradients than its tree holds (1); the session holds 0
 ```
 
-The image then records the capabilities it needs, how much of each capacity it
-needs with every template at its `data-max`, and the profile it was compiled
-for.
+The image then records the capabilities it needs, and how much of each capacity
+it needs with every template at its `data-max`. It records a capability only
+where the document uses it, and not the profile it was compiled for: a page of
+text and boxes compiled for `interactive` needs nothing a `panel` session lacks.
+A list row's text and an application's pictures are counted at the most the
+profile lets them be, so an image of a page with either may need more of those
+capacities compiled for `interactive`.
 
 **At run time.** A session admits an image when it has every capability the
-image needs, holds as much of every capacity as the image records, and its own
-profile *contains* the image's: every capacity at least as large, every
-capability present, and sharpness at least as high. Otherwise it refuses the
-image and names the first thing it lacks, a capacity with both figures:
+image needs and holds as much of every capacity as the image records. Otherwise
+it refuses the image and names the first thing it lacks, a capacity with both
+figures:
 
 ```text
+[prism] the document needs `tables`, which this session lacks
 [prism] the document needs `max_nodes` 412; this session holds 256
 ```
 
 A few needs are known only as the document runs: how many items of a windowed
 list are in view, how many dashes a dashed line takes, and how many different
 images the application sends. The image records the least of these, and a frame
-that needs more than the session holds is logged as it is drawn. The two shipped profiles are ordered by construction, and the build
-asserts it:
+that needs more than the session holds is logged as it is drawn.
 
-- an `interactive` session admits an image compiled for `panel`;
-- a `panel` session refuses an image compiled for `interactive`.
-
-Profiles are ordered only where one contains the other. A tier with sound and
-no tables and a tier with tables and no sound would each admit its own images
-and refuse the other's.
+What decides is what the document needs, never which profile it was compiled
+for. A session with sound and no tables and one with tables and no sound each
+admit a page that uses neither, and each refuse the other's.
 
 ## Choosing a tier
 
@@ -139,7 +143,8 @@ You choose a tier when you build, in two places that agree:
 - the compiler's `profile` parameter, which says what to check a document
   against; and
 - the session's build variant, which says what a device holds. A graph selects
-  it with `variant: panel` on the `prism_session` module.
+  it with `variant: text_media` on the `prism_session` module; without one it
+  takes `whole`, which has every capability but `paged`.
 
 The `prism` command line does both for you: `--profile panel` renders the frame
 a panel graph would draw, using the panel's RGB565 pixels.

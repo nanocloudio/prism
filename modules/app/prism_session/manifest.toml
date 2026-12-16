@@ -43,35 +43,36 @@ params = [
     { tag = 43, default = { default = 67108864, thumbv8m = 0 }, bytes_each = 1 },
 ]
 
-# The tier profile is the build's variant: `interactive` (the
-# default) or `panel`, which a graph selects with `variant: panel`; the
-# profile's capacities and capabilities size and shape the module
-# (`modules/common/profile.rs`), never the CPU it is built for.
+# What a build holds is its variant's: `whole` (the default), every
+# capability the module uses, or `text_media`, only those every build has,
+# which a graph selects with `variant: text_media`. The capabilities and
+# their capacities (`modules/common/profile.rs`) size and shape the
+# module, never the CPU it is built for.
 #
 # Both build with `session`: the layout session alone, without the
 # compiler, whose character table has no Bidi_Class (`char_data.rs`; the
 # compiler resolves bidi levels, `document::N_LEVELS`).
 [[variant]]
-name = "interactive"
+name = "whole"
 features = [
-    "tables", "compiles", "animations", "shaping", "nested", "embed", "paged",
-    "raster", "access", "fallback", "float_wrap", "bidi_layout", "snap",
-    "align_last", "raise", "groups", "smil", "foreign", "run_pictures",
-    "wavy", "relief", "vp_edges", "root_edges", "hit_shapes", "item_text",
-    "compact", "session",
+    "tables", "compiles", "animations", "shaping", "raster", "access",
+    "fallback", "float_wrap", "bidi_layout", "snap", "groups", "smil",
+    "run_pictures", "session",
 ]
 default = true
 
 [[variant]]
-name = "panel"
+name = "text_media"
 features = ["session"]
+# No accessibility tree, nor what its mirror sends back.
+omit_ports = ["a11y", "actions"]
 # A panel keeps one document image, works layout out in its draw stream and
 # publishes no accessibility tree.
 [variant.capacities.heap_per_param]
 base = { default = 6528, aarch64 = 6604 }
 params = [
     { tag = 21, default = { default = 4096, thumbv8m = 8 }, bytes_each = 170 },
-    { tag = 23, default = { default = 4096, thumbv8m = 0 }, bytes_each = 160 },
+    { tag = 23, default = { default = 4096, thumbv8m = 0 }, bytes_each = 164 },
     { tag = 25, default = { default = 512, thumbv8m = 0 }, bytes_each = 0 },
     { tag = 26, default = { default = 64, thumbv8m = 0 }, bytes_each = 0 },
     { tag = 27, default = { default = 64, thumbv8m = 4 }, bytes_each = 0 },
@@ -106,7 +107,7 @@ ops = ["fill_rect", "fill_rrect", "border", "pixmap", "glyphs", "clip_rect", "re
 # into the module's heap; a pack baked from another font file than the
 # document names is refused, and so is one in a format the variant does
 # not draw: `a1`, `a8` and `rgba8` everywhere, `picture` (colour glyphs
-# drawn as their pictures' layers) in the interactive variant. The RP2350 has no asset area yet, so
+# drawn as their pictures' layers) in the `whole` variant. The RP2350 has no asset area yet, so
 # it draws no text.
 #
 # Documents compiled while running (a tier with the `compiles` capability):
@@ -313,7 +314,7 @@ required = false
 # Glyphs: coverage strikes (`a1`, `a8`) and colour bitmap
 # strikes (`rgba8`, CBDT) are sent as strike subsets, or referenced with
 # `draw_packs_held`; a colour face of pictures (`picture`, COLR, the
-# interactive variant only) has no strike to send and is always referenced
+# `whole` variant only) has no strike to send and is always referenced
 # whole (`RES_REF` of the glyph pack, any ppem), so its consumer holds the
 # face's pack. The session takes glyph packs in the formats it draws
 # (`fonts.rs`, `GLYPH_FORMATS`) and refuses others as they load.

@@ -319,7 +319,6 @@ pub struct Ext {
     pub shift: i32,
     /// How far `vertical-align` raises an atomic inline or an inline box
     /// off its line's baseline, fx (`M_RAISE`).
-    #[cfg(feature = "raise")]
     pub raise: i32,
     pub cross: Size,
     pub min_main: Size,
@@ -384,7 +383,6 @@ impl Ext {
         valign: 0,
         #[cfg(feature = "tables")]
         shift: 0,
-        #[cfg(feature = "raise")]
         raise: 0,
         cross: Size::AUTO,
         min_main: Size::AUTO,
@@ -554,7 +552,6 @@ pub struct Node {
     /// `text-align-last`: how its last line and lines a forced break ends
     /// are aligned (`inline.rs` `align`); 0 `auto`, else one more than its
     /// `document::TA_*` side.
-    #[cfg(feature = "align_last")]
     pub align_last: u8,
     /// Bidi (UAX #9): `DIR_RTL` for `direction: rtl` (`document::TA_RTL`),
     /// `DIR_LEVELS` where the compiler resolved a block's levels, and
@@ -656,7 +653,6 @@ impl Node {
             src: 0,
             static_inline: false,
             text_align: TextAlign::Start,
-            #[cfg(feature = "align_last")]
             align_last: 0,
             dir: 0,
             white_space: WhiteSpace::NORMAL,
@@ -831,6 +827,8 @@ pub struct Tree {
     /// characters outside a paragraph whose bidi levels the compiler
     /// resolved (`inline::rtl_char`). Its block's glyphs are not drawn.
     pub refused: bool,
+    /// A picture holds boxes (`in_picture`): no node is asked otherwise.
+    pictured: bool,
     /// The root scroller: what it does not do (`NO_X` and the rest), its
     /// offsets applied (`vp_x`, `vp_y`) and the largest they could be.
     vp_flags: u8,
@@ -888,14 +886,10 @@ pub struct Tree {
 #[derive(Clone, Copy, Debug)]
 pub struct Unbroken;
 
-/// Whether this build lays out pages (`Tree::page`): every
-/// module but the session, which never draws a paged image, so its paged
-/// paths fold away.
-#[allow(
-    unexpected_cfgs,
-    reason = "`session` is prism_session's feature; the paged layout's consumers (the CLI, prism_wpt) and the other modules mounting layout.rs do not declare it"
-)]
-pub const PAGED: bool = !cfg!(feature = "session");
+/// Whether this build lays out pages (`Tree::page`): the CLI and
+/// prism_wpt do; elsewhere the paged paths fold away, and a session
+/// refuses a paged image by the capability.
+pub const PAGED: bool = super::tier::ACTIVE.has(super::profile::CAP_PAGED);
 
 /// `Tree::sep` while a layout's first placing looks for clearance.
 const ARMED: u16 = NONE - 1;
@@ -1374,6 +1368,7 @@ impl Tree {
         self.text_len = 0;
         self.overflowed = false;
         self.refused = false;
+        self.pictured = false;
         if PAGED {
             self.page_fill = NONE;
             self.mono = [NONE; MAX_MONO];
@@ -1903,6 +1898,7 @@ impl Tree {
             let before = core::mem::replace(&mut p.last, id);
             if before == NONE {
                 p.first = id;
+                self.pictured |= p.kind == Kind::Image;
             } else {
                 self.nodes[before as usize].next = id;
             }
@@ -2292,8 +2288,7 @@ impl Tree {
         } else {
             self.overflow_in(0)
         };
-        // `html`'s padding and border below (else refused).
-        #[cfg(feature = "root_edges")]
+        // `html`'s padding and border below.
         let below = below + self.vp_inset[2];
         let bottom = (root.y + root.h + below).max(b).saturating_add(self.vp_y);
         let right = (root.x + root.w).max(r).saturating_add(self.vp_x);
@@ -2862,7 +2857,16 @@ impl Tree {
     }
 
     /// The first of a picture's boxes from `c` on that shows.
-    fn picture_box(&self, mut c: u16) -> Option<usize> {
+    #[inline(always)]
+    fn picture_box(&self, c: u16) -> Option<usize> {
+        if self.pictured {
+            self.shown_in_picture(c)
+        } else {
+            None
+        }
+    }
+
+    fn shown_in_picture(&self, mut c: u16) -> Option<usize> {
         while c != NONE && self.in_picture(c as usize) {
             if !self.nodes[c as usize].hidden {
                 return Some(c as usize);
@@ -3032,14 +3036,9 @@ impl Tree {
     /// context or positioned, which paint with the picture, in tree order:
     /// SVG paints a `foreignObject` among its shapes, all of it where the
     /// `<svg>` paints.
+    #[inline(always)]
     fn in_picture(&self, j: usize) -> bool {
-        #[cfg(feature = "foreign")]
-        return j != 0 && self.nodes[self.nodes[j].parent as usize].kind == Kind::Image;
-        #[cfg(not(feature = "foreign"))]
-        {
-            let _ = j;
-            false
-        }
+        self.pictured && j != 0 && self.nodes[self.nodes[j].parent as usize].kind == Kind::Image
     }
 
     /// The first pass, backward: every node's content size, children
@@ -4789,7 +4788,6 @@ fn paint_rounded(list: &mut DrawList, n: &Node, x: &Ext, clip: Rect, k: i32) {
         });
         return;
     }
-    #[cfg(feature = "relief")]
     if x.dash == super::document::BORDER_RELIEF
         && radii == [0; 4]
         && c[0] == c[3]
@@ -4824,7 +4822,6 @@ fn paint_rounded(list: &mut DrawList, n: &Node, x: &Ext, clip: Rect, k: i32) {
 /// right in those rows (`video_draw` takes a ring's sides in ascending
 /// order, so each part is a ring of its own). One px sides are whole
 /// pixels, the right and bottom sides owning the corners they meet.
-#[cfg(feature = "relief")]
 fn relief(list: &mut DrawList, rect: Rect, clip: Rect, widths: [u8; 4], c: [Rgba; 2]) {
     let w = widths[0] as i32 * FX;
     let low = Rect {
@@ -5250,11 +5247,6 @@ impl Tree {
     /// outermost first, and on `i` itself when `own` (CSS Transforms 1
     /// §6, hit testing in the local coordinate system); `None` where one
     /// is singular (nothing in it is hit).
-    #[cfg(not(feature = "hit_shapes"))]
-    fn local(&self, _: usize, x: i32, y: i32, _: bool) -> Option<(i32, i32)> {
-        Some((x, y))
-    }
-    #[cfg(feature = "hit_shapes")]
     fn local(&self, i: usize, x: i32, y: i32, own: bool) -> Option<(i32, i32)> {
         let mut chain = Arr([NONE; 8]);
         let mut n = 0;
@@ -5286,11 +5278,6 @@ impl Tree {
     /// its own transform (a polygon's path is the vectors
     /// section's, which the tree does not hold: its border box stands for
     /// it).
-    #[cfg(not(feature = "hit_shapes"))]
-    fn in_clip_shapes(&self, _: usize, _: i32, _: i32) -> bool {
-        true
-    }
-    #[cfg(feature = "hit_shapes")]
     fn in_clip_shapes(&self, i: usize, x: i32, y: i32) -> bool {
         let mut a = i as u16;
         while a != NONE {
@@ -6002,7 +5989,6 @@ fn cross_place(
 
 /// Whether `(x, y)` lies in `r` with every corner rounded `rx` across and
 /// `ry` down (all fx), to the pixel.
-#[cfg(feature = "hit_shapes")]
 fn in_rrect(r: Rect, rx: i32, ry: i32, x: i32, y: i32) -> bool {
     if x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h {
         return false;

@@ -48,6 +48,9 @@ Holds the model and one image. Instantiates, lays out, paints and streams frames
 - in: `traits`, `pointer`, `nav`, `model`, `video0`, `style`, `text`, `actions`, `video1`, `keys`, `media_state`, `clock`, `compiled`, `decoded`
 - out: `pixels`, `commands`, `gamepad`, `draw`, `a11y`, `media`, `compile`, `decode`
 
+The `text_media` build keeps no accessibility tree: it has neither `a11y` nor
+`actions`, and a graph that wires one to it is refused when it is built.
+
 ## prism_loader
 
 The policy gate between what a document names and what the graph grants. Reads `file:`, `data:` and http(s) within a grant.

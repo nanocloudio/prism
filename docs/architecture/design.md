@@ -37,7 +37,7 @@ strikethrough and autolinks, into the HTML the compiler takes.
 
 ## The document image
 
-The image is a flat, little-endian blob that begins with the magic `PDIB` and
+The image is a flat, little-endian blob that begins with the magic `PDIC` and
 is read in place. There is nothing to parse at run time, so on a
 microcontroller it can sit in flash and be used where it lies.
 
@@ -48,8 +48,8 @@ selector matching and inheritance have already happened: a node applies its
 rows in order, each under a condition, and takes its text and visibility from
 the model.
 
-The header records two things that matter later. It records the **profile**
-the image was compiled for, and the capabilities the document needs. And it
+The header records two things that matter later. It records the **needs** of
+the document: the capabilities it uses, and how much of each capacity. And it
 records the SHA-256 of each font file the glyph packs were baked from, in the
 order a session's `fonts` parameter names the packs.
 

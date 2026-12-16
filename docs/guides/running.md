@@ -91,7 +91,7 @@ prism check hello.html --font fonts/font.ttf --font-sizes 20,32
 ```
 
 `compile` writes the document image, the artefact a session reads. It begins
-with the magic `PDIB`:
+with the magic `PDIC`:
 
 ```sh
 prism compile hello.html --font fonts/font.ttf --font-sizes 20,32 -w 480 -o hello.doc
@@ -204,7 +204,7 @@ ratios listed, and `fonts` hands the pack to the compiler. Everything the
 ## A browser page
 
 The same page in a browser is a different graph over the same modules. The
-compiler runs at build time here, as an asset. The `interactive` session runs
+compiler runs at build time here, as an asset. The `whole` session runs
 as wasm and draws to a canvas, and the browser supplies the surface and the
 pointer:
 

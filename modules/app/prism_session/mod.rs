@@ -418,7 +418,7 @@ const EACH: [u32; HELD] = {
         }
         k += 1;
     }
-    if cfg!(feature = "access") {
+    if ACCESS {
         // The accessibility tree's `ids`.
         e[cap::C_NODES] += 4;
     }
@@ -567,12 +567,10 @@ const STATE_SIZE: usize = core::mem::size_of::<Session>();
 fluxor_rt::module_facts! { state: Session, arena: ARENA_BYTES }
 
 /// The heap the accessibility tree and text fields take, in a build with
-/// `access` (a platform mirror beside it, as a browser's).
-const ACCESS_ARENA: u32 = if cfg!(feature = "access") {
-    ACCESS_BYTES
-} else {
-    0
-};
+/// `access` (a platform mirror beside it, as a browser's). A build without
+/// keeps 1 KB for `text` where it is wired, which its graph's heap must
+/// have room for.
+const ACCESS_ARENA: u32 = if ACCESS { ACCESS_BYTES } else { 0 };
 
 /// What the allocator adds to the blocks above: each block's header, its
 /// rounding to 16 bytes and its canary (Fluxor's heap).
@@ -663,9 +661,13 @@ macro_rules! work {
 
 const DRAW_OUT_BYTES: u32 = core::mem::size_of::<DrawOut>() as u32;
 
+/// Whether the session publishes an accessibility tree and takes what its
+/// mirror sends back; a build without `access` has neither port. Text
+/// fields are every build's.
+const ACCESS: bool = cfg!(feature = "access");
 /// Bytes one accessibility batch holds (a node of its control's name, for
 /// every control on screen).
-const TREE_BYTES: usize = 32 * 1024;
+const TREE_BYTES: usize = if ACCESS { 32 * 1024 } else { 0 };
 /// The longest name a control is published with.
 const NAME_BYTES: usize = 128;
 
@@ -2033,13 +2035,9 @@ fn read_rasters(s: &mut Session) {
     }
 }
 
-/// What this session admits of an image.
-static ADMITS: profile::Admits = profile::admits(&ACTIVE);
-
 /// Whether the session refuses the image in `doc`, of which it may hold
 /// only the start, logged: the capability it lacks, or the capacity it
-/// holds too little of with both figures, by name; or that its build may
-/// leave out code the document needs which no capability names.
+/// holds too little of with both figures, by name.
 #[inline(never)]
 fn refused_profile(s: &Session) -> bool {
     let b = &s.doc[..document::HEADER];
@@ -2051,35 +2049,27 @@ fn refused_profile(s: &Session) -> bool {
     let Some(holds) = s.holds.first_chunk() else {
         return false;
     };
-    let Err(why) = profile::admit(&ADMITS, holds, b[document::H_PROFILE], needs, record) else {
+    let Err(why) = profile::admit(ACTIVE.caps, holds, needs, record) else {
         return false;
     };
-    if let profile::Refusal::Capacity(k, needs) = why {
-        short(
-            s,
-            b"the document needs",
-            profile::capacity_name(k),
-            needs,
-            holds[k],
-        );
-        return true;
-    }
+    let cap = match why {
+        profile::Refusal::Capability(cap) => cap,
+        profile::Refusal::Capacity(k, needs) => {
+            short(
+                s,
+                b"the document needs",
+                profile::capacity_name(k),
+                needs,
+                holds[k],
+            );
+            return true;
+        }
+    };
     let mut m = Arr([0u8; 160]);
     let mut o = resource::Out::new(&mut m);
     o.put(b"[prism] the document needs `");
-    match why {
-        profile::Refusal::Capability(cap) => {
-            o.put(profile::cap_name(cap));
-            o.put(b"`, which this session's `");
-            o.put(profile::name(&ACTIVE));
-            o.put(b"` profile lacks");
-        }
-        _ => {
-            o.put(b"profile: ");
-            o.put(profile::name(&ACTIVE));
-            o.put(b"` when compiled");
-        }
-    }
+    o.put(profile::cap_name(cap));
+    o.put(b"`, which this session lacks");
     let n = o.len;
     log(s, &m[..n]);
     true
@@ -2716,7 +2706,7 @@ fn edit_field(s: &mut Session, target: u32, edit: Edit, text: &[u8]) {
 /// Read what the accessibility mirror sends back: a press, a focus move, a
 /// request for the whole tree.
 fn read_actions(s: &mut Session) {
-    if s.access.is_null() || s.actions_in < 0 {
+    if !ACCESS || s.access.is_null() || s.actions_in < 0 {
         return;
     }
     let sys = unsafe { &*s.syscalls };
@@ -2773,7 +2763,7 @@ fn read_actions(s: &mut Session) {
 /// focus. Sent only when it differs from the last, or when asked.
 #[inline(never)]
 fn build_tree(s: &mut Session) {
-    if s.access.is_null() || s.a11y_out < 0 {
+    if !ACCESS || s.access.is_null() || s.a11y_out < 0 {
         return;
     }
     let a = unsafe { &mut *s.access };
@@ -2940,7 +2930,7 @@ fn build_tree(s: &mut Session) {
 /// Send the accessibility batch on.
 #[inline(never)]
 fn send_tree(s: &mut Session) {
-    if s.access.is_null() || s.a11y_out < 0 {
+    if !ACCESS || s.access.is_null() || s.a11y_out < 0 {
         return;
     }
     let sys = unsafe { &*s.syscalls };

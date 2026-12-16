@@ -26,9 +26,6 @@
 //! and an `auto` width on an iframe (a replaced box's 300 x 150, not
 //! the content's), and a background on an iframe whose document paints
 //! its canvas.
-//!
-//! Capability `nested` (`profile::CAP_NESTED`): the panel profile
-//! lacks it.
 
 use super::*;
 
@@ -62,9 +59,6 @@ impl C {
     /// is (`parse_frames`) or its file is read (`frame_loaded`).
     pub(super) fn frame_seen(&mut self, e: u16) {
         let pos = self.els[e as usize].pos;
-        // Admitted by the profile when the image is compiled
-        // (`frame_checks`): the `profile` param is read after the parse.
-        self.needs |= profile::CAP_NESTED;
         if self.cur_doc != 0 {
             self.error(
                 pos,
@@ -153,7 +147,6 @@ impl C {
     /// media control (F-3) and a handler's run-time answer.
     pub(super) fn embed_seen(&mut self, e: u16) {
         let pos = self.els[e as usize].pos;
-        self.needs |= profile::CAP_EMBED;
         let object = self.tag_is(e, b"object");
         let url = if object {
             self.attr(e, b"data")
@@ -249,7 +242,6 @@ impl C {
             if !self.beside_doc(a) {
                 return;
             }
-            self.needs |= profile::CAP_NESTED;
             self.docs[self.ndocs] = Nested {
                 frame: e,
                 html: NO,
@@ -1202,34 +1194,13 @@ impl C {
         true
     }
 
-    /// Each iframe, `<object>` and `<embed>` admitted by the profile
-    /// (capabilities `nested` and `embed`; the panel has neither). Then
-    /// what the layout of nested documents does not do yet, refused where
+    /// What the layout of nested documents does not do yet, refused where
     /// it stands: an iframe shown inline (not as an atomic inline or a
     /// block), and inside a nested document `position: fixed` and an
     /// absolutely positioned box with no positioned ancestor there.
     pub(super) fn frame_checks(&mut self) {
         for e in 0..self.nel {
             let el = self.els[e];
-            // Each refusal its own call: a branch yielding a literal can
-            // lower to a table of absolute pointers.
-            if self.tag_is(e as u16, b"iframe") && !self.profile.has(profile::CAP_NESTED) {
-                self.lacks(
-                    el.pos,
-                    profile::CAP_NESTED,
-                    msg!(b"it shows no iframe's document"),
-                );
-                continue;
-            }
-            let embed = self.tag_is(e as u16, b"object") || self.tag_is(e as u16, b"embed");
-            if embed && !self.profile.has(profile::CAP_EMBED) {
-                self.lacks(
-                    el.pos,
-                    profile::CAP_EMBED,
-                    msg!(b"it shows no `<object>` or `<embed>`"),
-                );
-                continue;
-            }
             if el.skip || el.anon {
                 continue;
             }

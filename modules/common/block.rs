@@ -644,15 +644,12 @@ impl Tree {
                     if ch.static_inline {
                         let (a, b, _, _) = fl.band(oy + y + at, 0, ox, ox + w);
                         // An empty line is a last line (`text-align-last`).
-                        #[cfg(feature = "align_last")]
                         let ta = match self.nodes[i].align_last {
                             0 => self.nodes[i].text_align,
                             2 => TextAlign::Center,
                             3 => TextAlign::End,
                             _ => TextAlign::Start,
                         };
-                        #[cfg(not(feature = "align_last"))]
-                        let ta = self.nodes[i].text_align;
                         sx = match ta {
                             TextAlign::Center => a + (b - a) / 2,
                             TextAlign::End => b,

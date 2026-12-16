@@ -38,7 +38,7 @@
 //! flow-relative properties; a box out of flow or scrolling; text with
 //! inline elements or bound text, and text whose bidi levels (UAX #9)
 //! order it otherwise in the other direction; `html` and `body` (the
-//! viewport's direction); two conditions; the panel.
+//! viewport's direction); two conditions.
 //!
 //! `display`: a `display: none` row holds only where it is the cascaded
 //! value, so a `display` that cascades after it (under a condition or not)
@@ -887,9 +887,6 @@ impl C {
 
     fn dir_flips(&mut self, e: u16, own: bool) -> Result<(), &'static [u8]> {
         let el = self.els[e as usize];
-        if self.profile.id == profile::PANEL.id {
-            return Err(msg!(b"the `panel` profile lays out an element in one direction: `direction` under a condition"));
-        }
         if self.orig(e) == self.html || self.orig(e) == self.body {
             return Err(msg!(b"`direction` under a condition on `html` or `body` (the viewport's direction) is not switched by Prism"));
         }

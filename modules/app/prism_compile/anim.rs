@@ -16,7 +16,7 @@
 //! refused where they would be), read by the animation as it runs.
 //!
 //! Animated, as the reference browser animates them: `opacity`, `transform`,
-//! `background-color` and `color` (the paint class, `profile::ANIM_PAINT`).
+//! `background-color` and `color`.
 //! A transform list is kept as its functions' primitives so it is
 //! interpolated function by function; lists that would need a matrix
 //! decomposed (different functions, `matrix()` that changes) are
@@ -1165,17 +1165,13 @@ impl C {
         }
         self.diag_len = diag;
         self.errors = errors;
-        if !self.profile.has(profile::CAP_ANIMATIONS)
-            || self.profile.animates & profile::ANIM_PAINT == 0
-        {
-            self.lacks(
-                pos,
-                profile::CAP_ANIMATIONS,
-                msg!(b"CSS animations and transitions"),
-            );
+        if !self.takes(
+            pos,
+            profile::CAP_ANIMATIONS,
+            msg!(b"CSS animations and transitions"),
+        ) {
             return PLAN0;
         }
-        self.needs |= profile::CAP_ANIMATIONS;
         let el = self.els[e as usize];
         if e == self.body || el.kind == K_RUN {
             self.error(pos, msg!(b"animations and transitions on `body` (whose background is the canvas's) or an inline box are not run by Prism yet: "));

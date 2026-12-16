@@ -239,6 +239,11 @@ impl Fonts {
         self.scales[0] = 8;
     }
 
+    /// Whether a pack the image names has glyphs that are pictures.
+    pub(super) fn pictured(&self) -> bool {
+        (0..self.npacks).any(|k| self.pack(k).is_some_and(|p| p.format == gp::FORMAT_PICTURE))
+    }
+
     pub fn pack(&self, k: usize) -> Option<gp::Pack<'_>> {
         let (o, n) = *self.packs.get(k)?;
         gp::Pack::parse(fixed::at(&self.mem, o..o + n))
@@ -2167,10 +2172,10 @@ impl C {
                     let kept = c0 < 0x21
                         || matches!(c0, 0x7F..=0xA0 | 0xAD | 0x1680 | 0x2000..=0x200F | 0x2028..=0x202F | 0x205F..=0x206F | 0x3000 | 0xE000..=0xF8FF | 0xF0000..);
                     // A non-breaking hyphen the first face draws as its
-                    // hyphen (the session's shaper, as the reference
+                    // hyphen (a session that shapes, as the reference
                     // browser): no later face may have it.
                     let hyphen = c0 == 0x2011
-                        && self.profile.max_faces > 1
+                        && self.profile.has(profile::CAP_SHAPING)
                         && first(listed).is_none()
                         && self
                             .f
@@ -2465,7 +2470,13 @@ impl C {
                 self.error(pos, msg);
                 return;
             }
+            let n = s.iter().filter(|&&b| b & 0xC0 != 0x80).count();
+            let pos = self.els[e as usize].pos;
+            if self.text_alone(e) && !self.long_para(pos, n) {
+                return;
+            }
         }
+        let s = self.bytes(t);
         if self.justify_kept(self.para_of(e)) {
             // As before it was admitted (the catalog is full).
             self.err(self.els[e as usize].pos);
@@ -2541,12 +2552,19 @@ impl C {
                 self.error(pos, msg);
             }
         }
-        // The complex shapers' scripts need a session built with them.
+        // The complex shapers' scripts need a session built with them, as
+        // a non-breaking hyphen no face has does (its first face's hyphen).
         let s = self.bytes(t);
         let (mut k, mut complex) = (0, false);
         while k < s.len() && !complex {
             let (cp, used) = utf8(fixed::at(s, k..));
-            complex = super::super::shape::script_of(cp).complex();
+            complex = super::super::shape::script_of(cp).complex()
+                || cp == 0x2011
+                    && !font
+                        .faces
+                        .iter()
+                        .take_while(|&&x| x != NO_FACE)
+                        .any(|&x| self.f.pack(x as usize).is_some_and(|p| p.has(cp)));
             k += used.max(1);
         }
         if complex {
@@ -2598,6 +2616,14 @@ impl C {
         self.para_refusal(e, n, s.windows(2).any(|w| w == [0xC2, 0xAD]))
     }
 
+    /// Whether the session lays out a paragraph of `n` items by resolved
+    /// bidi levels: without `bidi_layout` it holds 64 (`inline::BIDI_MAX`);
+    /// refused at `pos` where it does not.
+    pub(super) fn long_para(&mut self, pos: u32, n: usize) -> bool {
+        n <= 64
+            || self.takes(pos, profile::CAP_BIDI_LAYOUT, msg!(b"a paragraph whose bidi levels Prism resolves (right-to-left text, or a right-to-left paragraph) of more than 64 characters"))
+    }
+
     /// Why text element `e`, a paragraph of `n` items (`shy`: holding a
     /// soft hyphen), cannot be laid out by bidi levels the compiler
     /// resolves, if it cannot (`bidi_refusal`).
@@ -2608,14 +2634,9 @@ impl C {
                 b"right-to-left text in a text field: Prism edits left-to-right text only"
             ));
         }
-        // As `inline::BIDI_MAX` for the profile.
-        let most = if self.profile.id == profile::PANEL.id {
-            64
-        } else {
-            512
-        };
-        if n > most {
-            return Some(msg!(b"a paragraph whose bidi levels Prism resolves (right-to-left text, or a right-to-left paragraph) is at most 512 characters (64 in a profile that shapes less)"));
+        // As `inline::BIDI_MAX` with `bidi_layout` (`long_para` without).
+        if n > 512 {
+            return Some(msg!(b"a paragraph whose bidi levels Prism resolves (right-to-left text, or a right-to-left paragraph) is at most 512 characters"));
         }
         if shy {
             return Some(msg!(b"a soft hyphen in a paragraph whose bidi levels Prism resolves: the hyphen a right-to-left line shows is not drawn yet"));
@@ -2842,11 +2863,12 @@ impl C {
         let Some((x, styled)) =
             super::super::shape::face_for(order, |x| self.f.pack(x as usize), c[0], pres)
         else {
-            // A non-breaking hyphen no face has: the first face's hyphen
-            // (`shapers`, as the reference browser draws it), where the
-            // session loads more than one face (`shape::COMPLEX`).
+            // A non-breaking hyphen no face has: the first face's hyphen,
+            // as the reference browser draws it, where the session shapes
+            // (`shape::COMPLEX`).
             let first = self.f.pack(font.faces[0] as usize)?;
-            let hyphen = c[0] == 0x2011 && first.has(0x2010) && self.profile.max_faces > 1;
+            let hyphen =
+                c[0] == 0x2011 && first.has(0x2010) && self.profile.has(profile::CAP_SHAPING);
             return (!hyphen).then_some(MISSING);
         };
         let pack = self.f.pack(x as usize)?;
@@ -2942,7 +2964,7 @@ impl C {
             }
         }
         if pack.format == gp::FORMAT_PICTURE {
-            if self.profile.sharpness != profile::SHARP_RUNTIME {
+            if !self.profile.has(profile::CAP_RUN_PICTURES) {
                 return Some(msg!(b"a colour glyph drawn as a picture (a `format: picture` pack, COLR), which this profile does not draw: it draws colour glyphs from bitmap strikes only (`format: rgba8`, CBDT); Fluxor's `font_bake` cannot yet bake COLR to rgba8"));
             }
             // Each glyph the cluster shapes to must have its colour drawing:

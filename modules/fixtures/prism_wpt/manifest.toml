@@ -9,23 +9,22 @@ hardware_targets = ["bcm2712", "linux"]
 [build]
 opt_level = "z"
 
-# The tier profile is the build's variant: `interactive` (the
-# default) or `panel`, which a graph selects with `variant: panel`. A batch
-# runs for one profile: the case's files are compiled for it (`profile`),
-# and laid out and drawn with its capacities (`modules/common/profile.rs`).
+# What a build holds is its variant's: `whole` (the default), every
+# capability the module uses, or `text_media`, only those every build has,
+# which a graph selects with `variant: text_media`. A batch runs for one
+# profile: the case's files are compiled for it (`profile`), and laid out
+# and drawn with its capacities (`modules/common/profile.rs`).
 [[variant]]
-name = "interactive"
+name = "whole"
 features = [
-    "tables", "compiles", "animations", "shaping", "nested", "embed", "paged",
-    "raster", "access", "fallback", "float_wrap", "bidi_layout", "snap",
-    "align_last", "raise", "groups", "smil", "foreign", "run_pictures",
-    "wavy", "relief", "vp_edges", "root_edges", "hit_shapes", "item_text",
-    "compact",
+    "tables", "compiles", "animations", "shaping", "paged", "raster",
+    "access", "fallback", "float_wrap", "bidi_layout", "snap", "groups",
+    "smil", "run_pictures",
 ]
 default = true
 
 [[variant]]
-name = "panel"
+name = "text_media"
 features = []
 
 # The WPT reftest oracle. Reads a

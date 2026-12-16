@@ -1303,11 +1303,6 @@ impl C {
                     self.els[d].pos,
                     msg!(b"text or a replaced element in a `foreignObject` under a scale, a rotation or a skew is not drawn by Prism yet (no glyphs or images through a matrix)"),
                 );
-            } else if !p.after && self.profile.id == profile::PANEL.id {
-                self.error(
-                    f.at,
-                    msg!(b"the `panel` profile does not lay out a `foreignObject` (its session paints no boxes inside a picture)"),
-                );
             } else if !p.after && shown && !plain {
                 self.error(
                     f.at,

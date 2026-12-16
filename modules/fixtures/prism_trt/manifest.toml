@@ -2,18 +2,16 @@ version = "0.1.0"
 hardware_targets = ["bcm2712", "linux"]
 
 [[variant]]
-name = "interactive"
+name = "whole"
 features = [
-    "tables", "compiles", "animations", "shaping", "nested", "embed", "paged",
-    "raster", "access", "fallback", "float_wrap", "bidi_layout", "snap",
-    "align_last", "raise", "groups", "smil", "foreign", "run_pictures",
-    "wavy", "relief", "vp_edges", "root_edges", "hit_shapes", "item_text",
-    "compact",
+    "tables", "compiles", "animations", "shaping", "raster", "access",
+    "fallback", "float_wrap", "bidi_layout", "snap", "groups", "smil",
+    "run_pictures",
 ]
 default = true
 
 [[variant]]
-name = "panel"
+name = "text_media"
 features = []
 
 # The OpenType shaping oracle: shapes the

@@ -400,9 +400,12 @@ impl C {
             self.error(pos, msg);
             return;
         }
+        if !self.long_para(pos, items + p.edges) {
+            return;
+        }
         if p.over || items == 0 {
             if p.over {
-                self.error(pos, msg!(b"a paragraph whose bidi levels Prism resolves (right-to-left text, or a right-to-left paragraph) is at most 512 characters (64 in a profile that shapes less)"));
+                self.error(pos, msg!(b"a paragraph whose bidi levels Prism resolves (right-to-left text, or a right-to-left paragraph) is at most 512 characters"));
             }
             return;
         }
@@ -503,17 +506,17 @@ impl C {
                 return false;
             }
             let edged = el.st_pad != [0; 4] || el.st_border != [0; 4] || el.st_margin != [0; 4];
-            // A panel's session places a resolved block's items in logical
-            // order and draws only its glyphs reordered (`inline.rs`).
-            if self.profile.id == profile::PANEL.id
-                && (el.is_br
-                    || edged
-                    || (el.row_first..el.row_first + el.row_count).any(|r| {
-                        let st = &self.rows[r as usize].st;
-                        st.mask & (M_DECOR | M_ALIGN) != 0 || st.mask & M_BG != 0 && st.bg[3] != 0
-                    }))
+            // A session without `bidi_layout` places a resolved block's
+            // items in logical order and draws only its glyphs reordered
+            // (`inline.rs`).
+            if (el.is_br
+                || edged
+                || (el.row_first..el.row_first + el.row_count).any(|r| {
+                    let st = &self.rows[r as usize].st;
+                    st.mask & (M_DECOR | M_ALIGN) != 0 || st.mask & M_BG != 0 && st.bg[3] != 0
+                }))
+                && !self.takes(el.pos, profile::CAP_BIDI_LAYOUT, msg!(b"it does not split an inline element drawing a box (margin, border, padding, background, decoration or alignment), or place a line break, in a paragraph whose bidi levels Prism resolves"))
             {
-                self.error(el.pos, msg!(b"the `panel` profile does not split an inline element drawing a box (margin, border, padding, background, decoration or alignment), or place a line break, in a paragraph whose bidi levels Prism resolves"));
                 return false;
             }
             if el.is_br {
@@ -568,11 +571,11 @@ impl C {
             if ce.kind != K_RUN {
                 // An atomic inline: U+FFFC, a neutral (the reference engine's
                 // `kObjectSubstitute`).
-                if matches!(ce.st_position, P_ABSOLUTE | P_FIXED)
-                    || self.cond_sets(c, M_DISPLAY)
-                    || self.profile.id == profile::PANEL.id
-                {
-                    self.error(ce.pos, msg!(b"an out-of-flow box, or a box hidden under a condition (any atomic inline on the `panel` profile), in a paragraph whose bidi levels Prism resolves"));
+                if matches!(ce.st_position, P_ABSOLUTE | P_FIXED) || self.cond_sets(c, M_DISPLAY) {
+                    self.error(ce.pos, msg!(b"an out-of-flow box, or a box hidden under a condition, in a paragraph whose bidi levels Prism resolves"));
+                    return false;
+                }
+                if !self.takes(ce.pos, profile::CAP_BIDI_LAYOUT, msg!(b"it places no atomic inline in a paragraph whose bidi levels Prism resolves")) {
                     return false;
                 }
                 p.item(bidi::ON, 0xFFFC);

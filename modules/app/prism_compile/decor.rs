@@ -623,18 +623,6 @@ impl C {
             );
             return;
         }
-        // A wave is a few hundred ops: more than a panel's draw list holds.
-        if self.profile.id == profile::PANEL.id
-            && (*fixed::at(&set[..], ..n))
-                .iter()
-                .any(|d| d.dash == DASH_WAVY)
-        {
-            self.error(
-                el.pos,
-                msg!(b"the `panel` profile does not draw a `wavy` text decoration"),
-            );
-            return;
-        }
         // The reference browser antialiases a wave thicker than 2 device pixels
         // a thinner one is whole pixels.
         let most = (*fixed::at(&self.f.scales[..], ..self.f.nscales))

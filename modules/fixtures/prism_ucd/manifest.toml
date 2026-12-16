@@ -1,22 +1,20 @@
 version = "0.1.0"
 hardware_targets = ["bcm2712", "linux"]
 
-# The tier profile is the build's variant, as for every module that
+# The capabilities are the build's variant's, as for every module that
 # mounts Prism's layout: the line break rule is the same in both, so the
 # oracle runs the default.
 [[variant]]
-name = "interactive"
+name = "whole"
 features = [
-    "tables", "compiles", "animations", "shaping", "nested", "embed", "paged",
-    "raster", "access", "fallback", "float_wrap", "bidi_layout", "snap",
-    "align_last", "raise", "groups", "smil", "foreign", "run_pictures",
-    "wavy", "relief", "vp_edges", "root_edges", "hit_shapes", "item_text",
-    "compact",
+    "tables", "compiles", "animations", "shaping", "raster", "access",
+    "fallback", "float_wrap", "bidi_layout", "snap", "groups", "smil",
+    "run_pictures",
 ]
 default = true
 
 [[variant]]
-name = "panel"
+name = "text_media"
 features = []
 
 # The Unicode text oracle: holds Prism's line break rule

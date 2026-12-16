@@ -1,22 +1,21 @@
 version = "0.1.0"
 hardware_targets = ["bcm2712", "linux"]
 
-# The tier profile is the build's variant: `interactive` (the
-# default) or `panel` (`--profile panel` once the CLI offers it); the
-# profile's capacities size the module (`modules/common/profile.rs`).
+# What a build holds is its variant's: `whole` (the default), every
+# capability the module uses, or `text_media`, only those every build has
+# (`--profile panel`); its capacities (`modules/common/profile.rs`) size
+# the module.
 [[variant]]
-name = "interactive"
+name = "whole"
 features = [
-    "tables", "compiles", "animations", "shaping", "nested", "embed", "paged",
-    "raster", "access", "fallback", "float_wrap", "bidi_layout", "snap",
-    "align_last", "raise", "groups", "smil", "foreign", "run_pictures",
-    "wavy", "relief", "vp_edges", "root_edges", "hit_shapes", "item_text",
-    "compact",
+    "tables", "compiles", "animations", "shaping", "paged", "raster",
+    "access", "fallback", "float_wrap", "bidi_layout", "snap", "groups",
+    "smil", "run_pictures",
 ]
 default = true
 
 [[variant]]
-name = "panel"
+name = "text_media"
 features = []
 
 # The `prism` command line's module: argv arrives as

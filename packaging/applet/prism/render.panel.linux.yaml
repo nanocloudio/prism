@@ -8,7 +8,7 @@
 #
 # `--profile panel`: the panel tier, as the chip holds it. The
 # compiler admits the document against the panel profile and the module
-# is its panel build (`variant: panel`), so the frame is the one a panel
+# is its smallest build (`variant: text_media`), so the frame is the one a panel
 # graph draws: its RGB565
 # pixels, which are the panel's (`--pixels` is not taken).
 
@@ -117,7 +117,7 @@ modules:
     font_packs: ${asset:font.gpk}
   - name: cli
     type: prism_cli
-    variant: panel
+    variant: text_media
     mode: render
     input: ${param:input}
     width: ${param:width}

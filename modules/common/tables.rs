@@ -57,50 +57,21 @@ impl<T> core::ops::DerefMut for Table<T> {
     }
 }
 
-impl<T> Table<T> {
-    /// `self[i]`, read in place rather than by a call: more code at each
-    /// use, for what a line of text reads for every character.
-    #[inline(always)]
-    pub fn near(&self, i: usize) -> &T {
-        at(self, i)
-    }
-}
-
-// An index is read in place, for time. Built `compact` (a trade of a build's,
-// no capability of its session's), it is a call: the code of reading in place,
-// at every index of every capability, is more than the whole session's budget
-// holds.
+// An index is read in place, for time: the hot loops of layout and paint are
+// these. A call would be less code at each use.
 impl<T, I: core::slice::SliceIndex<[T]>> core::ops::Index<I> for Table<T> {
     type Output = I::Output;
     #[inline(always)]
     fn index(&self, i: I) -> &I::Output {
-        if cfg!(feature = "compact") {
-            entry(self, i)
-        } else {
-            at(self, i)
-        }
+        at(self, i)
     }
 }
 
 impl<T, I: core::slice::SliceIndex<[T]>> core::ops::IndexMut<I> for Table<T> {
     #[inline(always)]
     fn index_mut(&mut self, i: I) -> &mut I::Output {
-        if cfg!(feature = "compact") {
-            entry_mut(self, i)
-        } else {
-            at_mut(self, i)
-        }
+        at_mut(self, i)
     }
-}
-
-#[inline(never)]
-fn entry<T, I: core::slice::SliceIndex<[T]>>(t: &Table<T>, i: I) -> &I::Output {
-    at(t, i)
-}
-
-#[inline(never)]
-fn entry_mut<T, I: core::slice::SliceIndex<[T]>>(t: &mut Table<T>, i: I) -> &mut I::Output {
-    at_mut(t, i)
 }
 
 /// The instance's block, being carved: what is left of it, and how many

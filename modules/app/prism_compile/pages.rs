@@ -47,8 +47,8 @@
 //! is broken where pages are laid out (`Tree::page_end`, an unforced
 //! break as the reference browser prints it), or refused there when it is known.
 //!
-//! Capability `paged` (`profile::CAP_PAGED`): the panel profile lacks
-//! it, so a panel build refuses a paged document.
+//! Capability `paged` (`profile::CAP_PAGED`): the command line and the WPT
+//! runner have it. No session does, so each refuses a paged image.
 //!
 //! On a screen, `@page` and the break properties do nothing (the reference browser
 //! ignores them there), and are admitted as such; `@media print` holds on

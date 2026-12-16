@@ -51,7 +51,7 @@ A document image is built once on your host, with the compiler checking it
 against the `panel` profile. The core of the device graph is three modules:
 
 - a surface-traits module that reports the panel's size;
-- `prism_session`, built as the `panel` variant, with the image and a glyph
+- `prism_session`, built as the `text_media` variant, with the image and a glyph
   pack in flash;
 - the panel's driver, which receives the session's draw list.
 
@@ -68,7 +68,7 @@ graph with no encoder.
 
 ### A browser
 
-The browser build runs the `interactive` session as wasm. The surface, pointer
+The browser build runs the `whole` session as wasm. The surface, pointer
 and gamepad come from browser modules, and the session draws to a canvas
 module. The compiler and front end run beside the session, so a page can be
 opened, edited and replaced while it is on screen. `prism_loader` reads what

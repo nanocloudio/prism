@@ -15,8 +15,8 @@
 //! whose content is in `objectBoundingBox` units or whose region may cut
 //! the box (`svg::css_mask`); an SVG whose `viewBox` keeps its ratio in a
 //! tile of another; a mask on an inline box, `body`, a transformed box or
-//! inside another; a mask under a condition; a profile whose session does
-//! not rasterise.
+//! inside another; a mask under a condition. A mask needs `groups`, one
+//! drawn from a file or a `<mask>` `raster` too.
 
 use super::*;
 
@@ -406,8 +406,6 @@ impl C {
             msg!(b"a `mask` on an inline box is not drawn by Prism yet")
         } else if e == self.body {
             msg!(b"a `mask` on `body` would mask the canvas, which Prism does not")
-        } else if !self.profile.rasterises {
-            msg!(b"a `mask` is not drawn on a profile whose session does not rasterise (a panel)")
         } else if !self.doc_base(l.at).is_empty() {
             // The reference browser draws a mask in a document of another origin
             // (Fission's remote frame) off by the frame's offset.
@@ -417,6 +415,9 @@ impl C {
         };
         if !why.is_empty() {
             self.error(l.at, why);
+            return None;
+        }
+        if !self.takes(l.at, profile::CAP_GROUPS, msg!(b"a `mask`")) {
             return None;
         }
         if !self.draws(vd::OP_MASK | vd::OP_LAYER) {
@@ -436,6 +437,13 @@ impl C {
         fixed::put(&mut ub, 0, fixed::at(v, ..n));
         let v = fixed::at(&ub, ..n);
         if let Some((a, b)) = bg::url_in(v) {
+            if !self.takes(
+                l.at,
+                profile::CAP_RASTER,
+                msg!(b"a `mask-image` named by `url()`"),
+            ) {
+                return None;
+            }
             let u = fixed::at(v, a..b);
             let h = u.iter().position(|&c| c == b'#').unwrap_or(u.len());
             let svg = h >= 4 && u[h - 4..h].eq_ignore_ascii_case(b".svg");

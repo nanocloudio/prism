@@ -6,15 +6,14 @@
 //! capabilities of the profile its build variant names (`tier::ACTIVE`),
 //! and holds of each capacity what its params say (`tables.rs`); a module
 //! with no such params holds its profile's. The compiler checks a document against
-//! the profile its `profile` param names and records in the image that
-//! profile and the capabilities the document needs. A session admits an
-//! image when its own profile contains the image's (`contains`: every
-//! capacity at least as large, every capability and the sharpness level
-//! too), has every capability the image needs and holds every capacity it
-//! records (`C_*`, `admit`), and refuses it naming what it lacks. Profiles
-//! are ordered only where one contains the other: a kiosk with sound and no
-//! tables and a panel with tables are two profiles, and neither admits the
-//! other's images.
+//! the profile its `profile` param names and records in the image the
+//! capabilities and the capacities the document needs, not the profile. A
+//! session admits an image when it has every capability the image needs and
+//! holds every capacity it records (`C_*`, `admit`), and refuses it naming
+//! what it lacks: a document that needs little is admitted by a small
+//! session, whichever profile it was compiled for. A kiosk with sound and
+//! no tables and a panel with tables each refuse only the documents that
+//! use what they lack.
 //!
 //! - `panel`: a microcontroller driving a panel (the RP2350 today).
 //!   A 480 x 480 frame at scale 1, and a small tree. Its glyph packs and
@@ -64,17 +63,32 @@ pub const SHARP_RUNTIME: u8 = 2;
 /// - `CAP_SCRIPT`: runs a document's script.
 /// - `CAP_CELLS`: draws to a character-cell grid.
 /// - `CAP_ANIMATIONS`: runs CSS animations and transitions on the
-///   document timeline (`anim.rs`) for the property classes its
-///   `animates` names.
+///   document timeline (`anim.rs`).
 /// - `CAP_SHAPING`: shapes the scripts of the complex shapers (Arabic,
 ///   Indic, the Universal Shaping Engine: `shapers.rs`; the panel
 ///   build leaves them out).
-/// - `CAP_NESTED`: an `<iframe>`'s document (`srcdoc`, or a file beside
-///   the document), compiled into the image as a scroll container that
-///   lays it out.
-/// - `CAP_EMBED`: `<object>` and `<embed>`.
+/// - `CAP_NESTED`, `CAP_EMBED`: an `<iframe>`'s document; `<object>` and
+///   `<embed>`. Every build shows them, compiled into the image as the
+///   boxes they are, so no image records either as a need. The bits are
+///   kept, and claimed, for images that did.
 /// - `CAP_PAGED`: an image laid out in pages (`@page`, forced breaks),
 ///   which the CLI and the WPT runner draw a page at a time.
+/// - `CAP_RASTER`: draws decoded pixels: a raster image, a background or
+///   mask image, and `background-clip` (a background layer too).
+/// - `CAP_FALLBACK`: loads more than one glyph pack.
+/// - `CAP_FLOAT_WRAP`: wraps lines of text beside floats.
+/// - `CAP_BIDI_LAYOUT`: mirrors right-to-left flex, grid and table
+///   containers, scrolls right-to-left ones, and places boxes, atomic
+///   inlines and line breaks in a reordered paragraph, or a long one.
+/// - `CAP_SNAP`: snaps scrolls.
+/// - `CAP_GROUPS`: masks, and `clip-path`'s reference boxes.
+/// - `CAP_SMIL`: runs a picture's SVG animations (with `CAP_ANIMATIONS`).
+/// - `CAP_RUN_PICTURES`: colour glyphs that are pictures (COLR), drawn
+///   from their pack as the frame is.
+///
+/// What a build's features hold and no document can ask for has no bit:
+/// the accessibility tree (`access`) is asked for by a graph's wiring,
+/// and a build without it has no port to wire.
 pub const CAP_TABLES: u32 = 1 << 0;
 pub const CAP_TEXT: u32 = 1 << 1;
 pub const CAP_COMPILES: u32 = 1 << 2;
@@ -86,6 +100,16 @@ pub const CAP_SHAPING: u32 = 1 << 7;
 pub const CAP_NESTED: u32 = 1 << 8;
 pub const CAP_EMBED: u32 = 1 << 9;
 pub const CAP_PAGED: u32 = 1 << 10;
+pub const CAP_RASTER: u32 = 1 << 11;
+pub const CAP_FALLBACK: u32 = 1 << 12;
+pub const CAP_FLOAT_WRAP: u32 = 1 << 13;
+pub const CAP_BIDI_LAYOUT: u32 = 1 << 14;
+pub const CAP_SNAP: u32 = 1 << 15;
+pub const CAP_GROUPS: u32 = 1 << 16;
+pub const CAP_SMIL: u32 = 1 << 17;
+pub const CAP_RUN_PICTURES: u32 = 1 << 18;
+/// How many capabilities have a bit.
+const CAPABILITIES: usize = 19;
 // Each capability's name, in bit order, then each capacity's an image
 // records, in the record's order (`C_*`): a table of offsets, not pointers,
 // so a position-independent module can hold it.
@@ -102,6 +126,14 @@ fluxor_rt::name_table!(
         b"nested",
         b"embed",
         b"paged",
+        b"raster",
+        b"fallback",
+        b"float_wrap",
+        b"bidi_layout",
+        b"snap",
+        b"groups",
+        b"smil",
+        b"run_pictures",
         b"max_nodes",
         b"max_text",
         b"max_ext",
@@ -133,7 +165,7 @@ pub fn cap_name(bits: u32) -> &'static [u8] {
 
 /// The name of capacity `C_*`, as a refusal gives it: the profile's field.
 pub fn capacity_name(k: usize) -> &'static [u8] {
-    name_at(CAP_PAGED.trailing_zeros() as usize + 1 + k)
+    name_at(CAPABILITIES + k)
 }
 
 #[inline(never)]
@@ -186,8 +218,7 @@ pub struct Code {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Profile {
-    /// Which profile it is, recorded in an image. Not an order: what one
-    /// profile admits of another is `contains`.
+    /// Which profile it is, for its name in a message (`name`).
     pub id: u8,
     /// Its capabilities (`CAP_*`).
     pub caps: u32,
@@ -273,24 +304,15 @@ pub struct Profile {
     /// Media elements (`<audio>`, `<video src>`) a document may have; the
     /// session keeps eight model values for each (`media.rs`).
     pub max_media: usize,
-    /// The property classes animations and transitions may change
-    /// (`ANIM_*`), with `CAP_ANIMATIONS`: paint-only ones redraw, layout
-    /// ones lay out again each frame.
-    pub animates: u8,
     /// The session's code budget (`Code`). Not a document capacity.
     pub code: Code,
 }
-
-/// Animated property classes (`Profile::animates`): `opacity`,
-/// `transform` and colours; lengths.
-pub const ANIM_PAINT: u8 = 1;
-pub const ANIM_LAYOUT: u8 = 2;
 
 pub const PANEL: Profile = Profile {
     id: 0,
     // Text and media (by surface; what its graph plays is learnt
     // in-band), no tables, compiles nothing: it takes images.
-    caps: CAP_TEXT | CAP_MEDIA,
+    caps: CAP_TEXT | CAP_MEDIA | CAP_NESTED | CAP_EMBED,
     max_nodes: 128,
     max_text: 2048,
     max_ext: 40,
@@ -330,7 +352,6 @@ pub const PANEL: Profile = Profile {
     // One decoder, one element: a panel plays one sound.
     max_media: 1,
     image_side: 32,
-    animates: 0,
     // 2026-11-28, built for size (`opt_level = "s"`) with media: thumb
     // 168,648, a64 198,616, wasm 229,333; about 15% headroom, rounded up
     // to 8 KiB.
@@ -351,7 +372,15 @@ pub const INTERACTIVE: Profile = Profile {
         | CAP_SHAPING
         | CAP_NESTED
         | CAP_EMBED
-        | CAP_PAGED,
+        | CAP_PAGED
+        | CAP_RASTER
+        | CAP_FALLBACK
+        | CAP_FLOAT_WRAP
+        | CAP_BIDI_LAYOUT
+        | CAP_SNAP
+        | CAP_GROUPS
+        | CAP_SMIL
+        | CAP_RUN_PICTURES,
     max_nodes: 256,
     max_text: 4096,
     max_ext: 256,
@@ -387,7 +416,6 @@ pub const INTERACTIVE: Profile = Profile {
     max_images: 16,
     max_media: 2,
     image_side: 256,
-    animates: ANIM_PAINT,
     // Budgeted at the measured size plus
     // 4 KiB for Fluxor's reference rasteriser (exact conical
     // gradients and dash lengths in i128, shadow corners in 16 strips, a
@@ -412,15 +440,6 @@ pub fn by_name(name: &[u8]) -> Option<Profile> {
     }
 }
 
-/// The profile an image records.
-pub const fn by_id(id: u8) -> Option<Profile> {
-    match id {
-        0 => Some(PANEL),
-        1 => Some(INTERACTIVE),
-        _ => None,
-    }
-}
-
 pub fn name(p: &Profile) -> &'static [u8] {
     match p.id {
         0 => b"panel",
@@ -433,43 +452,6 @@ impl Profile {
     pub const fn has(&self, caps: u32) -> bool {
         self.caps & caps == caps
     }
-}
-
-/// Whether profile `b` contains profile `a`: every capacity of `a` at most
-/// `b`'s, every capability of `a` one `b` has, and `a`'s sharpness level at
-/// most `b`'s. A document compiled for `a` then fits a session built for
-/// `b`. Two profiles may each lack something of the other's.
-pub const fn contains(b: &Profile, a: &Profile) -> bool {
-    b.caps & a.caps == a.caps && holds(b, a)
-}
-
-/// Whether every capacity of profile `a` is at most `b`'s, and its
-/// sharpness level too: what admitting an image compiled for `a` takes,
-/// beside the capabilities the image itself needs (`admit`).
-pub const fn holds(b: &Profile, a: &Profile) -> bool {
-    a.max_nodes <= b.max_nodes
-        && a.max_text <= b.max_text
-        && a.max_ext <= b.max_ext
-        && a.max_splits <= b.max_splits
-        && a.max_flex <= b.max_flex
-        && a.max_floats <= b.max_floats
-        && a.max_depth <= b.max_depth
-        && a.max_images <= b.max_images
-        && a.max_media <= b.max_media
-        && a.image_side <= b.image_side
-        && a.sharpness <= b.sharpness
-        && a.max_ops <= b.max_ops
-        && a.max_glyphs <= b.max_glyphs
-        && a.gradient_stops <= b.gradient_stops
-        && a.effect_entries <= b.effect_entries
-        && a.max_items <= b.max_items
-        && a.item_text <= b.item_text
-        && a.max_faces <= b.max_faces
-        && a.max_shaped <= b.max_shaped
-        && a.text_fonts <= b.text_fonts
-        && a.doc_bytes <= b.doc_bytes
-        && a.max_scale <= b.max_scale
-        && a.animates & !b.animates == 0
 }
 
 /// What a session of profile `p` holds of each capacity an image records
@@ -563,11 +545,6 @@ pub fn limit(p: &mut Profile, holds: &[u32; CAPACITIES]) {
 /// Why a session refuses an image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refusal {
-    /// The image names a profile this build does not know, or one that
-    /// holds more than the session's somewhere the image records no need
-    /// for: its document may draw with code a smaller build leaves out
-    /// and no capability names.
-    Profile,
     /// The image needs a capability the session lacks (`CAP_*`, the
     /// lowest of those it lacks).
     Capability(u32),
@@ -576,41 +553,17 @@ pub enum Refusal {
     Capacity(usize, u32),
 }
 
-/// What a session of one profile admits, worked out as it is built.
-pub struct Admits {
-    /// Its capabilities (`CAP_*`).
-    caps: u32,
-    /// The profiles its own holds (`holds`), a bit for each id.
-    ids: u32,
-}
-
-pub const fn admits(session: &Profile) -> Admits {
-    let (mut ids, mut id) = (0, 0);
-    while id < 32 {
-        if let Some(p) = by_id(id) {
-            ids |= (holds(session, &p) as u32) << id;
-        }
-        id += 1;
-    }
-    Admits {
-        caps: session.caps,
-        ids,
-    }
-}
-
-/// Whether the session `by` describes, holding `holds` of each capacity,
-/// admits an image compiled for the profile `id` that needs the
-/// capabilities `needs` and the capacities `record` (as the image has them,
-/// a little-endian u32 each): the capabilities first, then the capacities,
-/// then that the session's profile holds what the image's does.
+/// Whether a session with the capabilities `caps`, holding `holds` of each
+/// capacity, admits an image that needs the capabilities `needs` and the
+/// capacities `record` (as the image has them, a little-endian u32 each):
+/// the capabilities first, then the capacities.
 pub const fn admit(
-    by: &Admits,
+    caps: u32,
     holds: &[u32; CAPACITIES],
-    id: u8,
     needs: u32,
     record: &[u8; 4 * CAPACITIES],
 ) -> Result<(), Refusal> {
-    let lacks = needs & !by.caps;
+    let lacks = needs & !caps;
     if lacks != 0 {
         return Err(Refusal::Capability(lacks & lacks.wrapping_neg()));
     }
@@ -623,30 +576,14 @@ pub const fn admit(
         }
         k += 1;
     }
-    if id < 32 && by.ids >> id & 1 != 0 {
-        Ok(())
-    } else {
-        Err(Refusal::Profile)
-    }
+    Ok(())
 }
 
-const _: () = assert!(contains(&INTERACTIVE, &PANEL));
-const _: () = assert!(!contains(&PANEL, &INTERACTIVE));
-const _: () = assert!(contains(&PANEL, &PANEL) && contains(&INTERACTIVE, &INTERACTIVE));
-
-// Two profiles neither contains: a kiosk with media and no
-// tables, and a panel with tables and no media. Each admits its own images
-// and refuses the other's, naming what it lacks.
-const KIOSK: Profile = Profile {
-    caps: CAP_TEXT | CAP_MEDIA,
-    ..PANEL
-};
-const TABLED: Profile = Profile {
-    caps: CAP_TEXT | CAP_TABLES,
-    ..PANEL
-};
-const _: () = assert!(!contains(&KIOSK, &TABLED) && !contains(&TABLED, &KIOSK));
-const _: () = assert!(contains(&KIOSK, &KIOSK) && contains(&TABLED, &TABLED));
+// Two sessions, neither with all the other has: a kiosk with media and no
+// tables, and a panel with tables and no media. Each admits what it can
+// draw and refuses the other's, naming what it lacks.
+const KIOSK: u32 = CAP_TEXT | CAP_MEDIA;
+const TABLED: u32 = CAP_TEXT | CAP_TABLES;
 const NOTHING: [u8; 4 * CAPACITIES] = [0; 4 * CAPACITIES];
 const fn record(p: &Profile) -> [u8; 4 * CAPACITIES] {
     let (c, mut r) = (capacities(p), NOTHING);
@@ -657,76 +594,28 @@ const fn record(p: &Profile) -> [u8; 4 * CAPACITIES] {
     }
     r
 }
-const _: () = assert!(admit(
-    &admits(&KIOSK),
-    &capacities(&KIOSK),
-    0,
-    CAP_TEXT | CAP_MEDIA,
-    &NOTHING
-)
-.is_ok());
-const _: () = assert!(admit(
-    &admits(&TABLED),
-    &capacities(&TABLED),
-    0,
-    CAP_TEXT | CAP_TABLES,
-    &NOTHING
-)
-.is_ok());
+const SMALL: [u32; CAPACITIES] = capacities(&PANEL);
+const LARGE: [u32; CAPACITIES] = capacities(&INTERACTIVE);
+const _: () = assert!(admit(KIOSK, &SMALL, KIOSK, &NOTHING).is_ok());
+const _: () = assert!(admit(TABLED, &SMALL, TABLED, &NOTHING).is_ok());
 const _: () = assert!(matches!(
-    admit(
-        &admits(&KIOSK),
-        &capacities(&KIOSK),
-        0,
-        CAP_TEXT | CAP_TABLES,
-        &NOTHING
-    ),
+    admit(KIOSK, &SMALL, TABLED, &NOTHING),
     Err(Refusal::Capability(CAP_TABLES))
 ));
 const _: () = assert!(matches!(
-    admit(
-        &admits(&TABLED),
-        &capacities(&TABLED),
-        0,
-        CAP_MEDIA,
-        &NOTHING
-    ),
+    admit(TABLED, &SMALL, KIOSK, &NOTHING),
     Err(Refusal::Capability(CAP_MEDIA))
 ));
-// The shipped profiles: each holds what it says it does; a panel refuses
-// an interactive image for the first capacity it needs more of, and for
-// its profile when it needs nothing the panel lacks; an unknown id is
-// refused.
-const _: () = assert!(admit(&admits(&PANEL), &capacities(&PANEL), 0, 0, &record(&PANEL)).is_ok());
+// The shipped profiles: each admits a document that needs all it has, the
+// larger one that of the smaller; the smaller refuses the larger's for the
+// first capability it lacks, or the first capacity it holds less of.
+const _: () = assert!(admit(PANEL.caps, &SMALL, PANEL.caps, &record(&PANEL)).is_ok());
+const _: () = assert!(admit(INTERACTIVE.caps, &LARGE, PANEL.caps, &record(&PANEL)).is_ok());
 const _: () = assert!(matches!(
-    admit(
-        &admits(&PANEL),
-        &capacities(&PANEL),
-        1,
-        CAP_TEXT,
-        &record(&INTERACTIVE)
-    ),
+    admit(PANEL.caps, &SMALL, INTERACTIVE.caps, &record(&INTERACTIVE)),
+    Err(Refusal::Capability(CAP_TABLES))
+));
+const _: () = assert!(matches!(
+    admit(PANEL.caps, &SMALL, CAP_TEXT, &record(&INTERACTIVE)),
     Err(Refusal::Capacity(C_NODES, 256))
-));
-const _: () = assert!(matches!(
-    admit(&admits(&PANEL), &capacities(&PANEL), 1, CAP_TEXT, &NOTHING),
-    Err(Refusal::Profile)
-));
-const _: () = assert!(admit(
-    &admits(&INTERACTIVE),
-    &capacities(&INTERACTIVE),
-    0,
-    CAP_TEXT,
-    &record(&PANEL)
-)
-.is_ok());
-const _: () = assert!(matches!(
-    admit(
-        &admits(&INTERACTIVE),
-        &capacities(&INTERACTIVE),
-        9,
-        0,
-        &NOTHING
-    ),
-    Err(Refusal::Profile)
 ));

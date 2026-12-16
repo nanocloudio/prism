@@ -764,14 +764,7 @@ fn draw_file(s: &mut State, path: &[u8], k: usize, ev: Event) -> Outcome {
         put_detail(s, &[name, b": the compiler's image does not parse"]);
         return Outcome::Failed;
     };
-    let by = profile::admits(&ACTIVE);
-    let admitted = profile::admit(
-        &by,
-        &tables::HOLDS,
-        doc.profile(),
-        doc.needs(),
-        doc.capacities(),
-    );
+    let admitted = profile::admit(ACTIVE.caps, &tables::HOLDS, doc.needs(), doc.capacities());
     if let Err(profile::Refusal::Capacity(k, needs)) = admitted {
         capacity_detail(s, name, k, (needs, tables::HOLDS[k]));
         return Outcome::Bound;

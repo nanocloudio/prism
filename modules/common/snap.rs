@@ -22,7 +22,9 @@
 //! Scroll positions bound to the model (`Bindings`) and scroll anchoring
 //! (`Anchors`) are here too.
 //!
-//! Not on the panel profile: its compiler refuses `scroll-snap-*`.
+//! All under the capability `snap`: an image that snaps needs it
+//! (`profile::CAP_SNAP`); one that only names an anchor or a scroll
+//! behaviour does not.
 
 use super::super::document::{
     SF_NO_ANCHOR, SF_SMOOTH, SNAP_CENTER, SNAP_END, SNAP_NONE, SNAP_START, VP_SNAP_PROX, VP_SNAP_X,

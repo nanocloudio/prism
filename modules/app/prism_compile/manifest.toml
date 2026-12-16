@@ -16,7 +16,7 @@ opt_level = "z"
 # One build, with the complex shapers (`shape.rs`): it shapes a document's
 # text to know its glyphs. A feature is a variant's to name.
 [[variant]]
-name = "whole"
+name = "shaping"
 features = ["shaping"]
 default = true
 
@@ -37,7 +37,7 @@ default = true
 # (default "1"): every size text is drawn at must have a strike at each.
 # profile, the tier profile the image is compiled for (`panel` or
 # `interactive`, default `interactive`; modules/common/profile.rs): the
-# image must fit that profile's session capacities, and records it.
+# image must fit that profile's session capacities.
 # capacities, what the session the image is for holds where that is less
 # (`<name>=<figure>`, comma-separated, named as the session's params); a
 # session that asks while it runs says so in its calls

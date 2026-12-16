@@ -16,8 +16,8 @@
 //! `background-clip: text`; a gradient with any longhand not at its
 //! initial value; the canvas (`body`'s or `html`'s image); an inline box;
 //! rounded corners; background longhands under more than one condition;
-//! a relative `url()` in a stylesheet of another directory; a profile
-//! whose session does not rasterise.
+//! a relative `url()` in a stylesheet of another directory. An image, and
+//! `background-clip`, need `raster`.
 
 use super::*;
 
@@ -882,13 +882,13 @@ impl C {
             if l.clip != 0 {
                 if v.is_empty() {
                     // No image: the clip cuts the colour (a layer with no
-                    // resource), which a panel's session does not draw.
-                    if !self.profile.rasterises {
-                        // Where no image was set, the element.
-                        self.error(
-                            if l.at != 0 { l.at } else { el.pos },
-                            msg!(b"`background-clip` other than `border-box` is not drawn on a profile whose session does not rasterise (a panel)"),
-                        );
+                    // resource). Where no image was set, the element.
+                    let at = if l.at != 0 { l.at } else { el.pos };
+                    if !self.takes(
+                        at,
+                        profile::CAP_RASTER,
+                        msg!(b"`background-clip` other than `border-box`"),
+                    ) {
                         return;
                     }
                     self.els[e as usize].any_bg_image = true;
@@ -929,13 +929,6 @@ impl C {
             );
             return;
         }
-        if !self.profile.rasterises {
-            self.error(
-                l.at,
-                msg!(b"a raster background image is not drawn on a profile whose session does not rasterise (a panel)"),
-            );
-            return;
-        }
         let Some((a, b)) = url_in(v) else {
             return;
         };
@@ -943,6 +936,13 @@ impl C {
             s: l.img.s + a as u32,
             n: (b - a) as u32,
         };
+        if !self.takes(
+            l.at,
+            profile::CAP_RASTER,
+            msg!(b"a background image named by `url()`"),
+        ) {
+            return;
+        }
         if !self.bg_beside(l.at, url) {
             return;
         }
