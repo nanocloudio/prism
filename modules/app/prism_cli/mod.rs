@@ -2109,6 +2109,13 @@ unsafe fn step(s: &mut Cli) -> StepReturn {
                 match stream_status(sys, s.enc_in) {
                     StreamStatus::Open => return StepReturn::Continue,
                     StreamStatus::Ended => s.phase = PH_CLOSE,
+                    StreamStatus::Failed => {
+                        fail!(
+                            s,
+                            EXIT_IO,
+                            b"the PNG encoder stopped before the end of the frame (encode_image's log says why)"
+                        );
+                    }
                     StreamStatus::NeverStarted => {
                         fail!(
                             s,
@@ -2161,6 +2168,9 @@ unsafe fn step(s: &mut Cli) -> StepReturn {
             _ => return StepReturn::Done,
         }
     }
+    // The step's turns ran out with the run still moving: it goes on in
+    // the next pass.
+    dev_wake_self(&*s.syscalls);
     StepReturn::Continue
 }
 

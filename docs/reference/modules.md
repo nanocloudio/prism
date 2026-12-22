@@ -19,7 +19,7 @@ module works with both.
 | `prism_loader` | The policy gate between what a document names and what the graph grants. Reads `file:`, `data:` and http(s) within a grant. | wasm, bcm2712, linux, rp2350 |
 | `prism_relay` | Fetches other origins for a browser graph, through the page's own origin and inside the same grant. GET only. | bcm2712, linux |
 | `prism_media` | Plays a document's media elements: reads each source into a decoder, forwards the audio, reports state and time. | wasm, bcm2712, linux, rp2350 |
-| `prism_ticker` | Sends the document timeline's clock to the session, for animations and transitions on a live display. | wasm, bcm2712, linux |
+| `prism_ticker` | Answers the session's asks with the document timeline's time, for animations and transitions on a live display. | wasm, bcm2712, linux |
 | `prism_cli` | The `prism` command line's module. Runs the verb its graph was chosen for. | bcm2712, linux |
 
 ## prism_svgdoc
@@ -48,7 +48,7 @@ The compiler. HTML and CSS in; a document image or located diagnostics out. Serv
 Holds the model and one image. Instantiates, lays out, paints and streams frames; hit-tests input and sends commands.
 
 - in: `traits`, `pointer`, `nav`, `model`, `video0`, `style`, `text`, `actions`, `video1`, `keys`, `media_state`, `clock`, `compiled`, `decoded`
-- out: `pixels`, `commands`, `gamepad`, `draw`, `a11y`, `media`, `compile`, `decode`
+- out: `pixels`, `commands`, `gamepad`, `draw`, `a11y`, `media`, `compile`, `decode`, `clock_ask`
 
 The `text_media` build keeps no accessibility tree: it has neither `a11y` nor
 `actions`, and a graph that wires one to it is refused when it is built.
@@ -76,9 +76,9 @@ Plays a document's media elements: reads each source into a decoder, forwards th
 
 ## prism_ticker
 
-Sends the document timeline's clock to the session, for animations and transitions on a live display.
+Answers the session's asks with the document timeline's time, for animations and transitions on a live display. A document at rest asks nothing, so the ticker is not stepped.
 
-- in: none
+- in: `ask`
 - out: `clock`
 
 ## prism_cli

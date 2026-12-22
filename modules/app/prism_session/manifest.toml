@@ -18,7 +18,7 @@ opt_level = "z"
 # session asserts at build that each `bytes_each` is what it carves
 # (`CHARGED`), and the build that each `default` and `base` is its own.
 [capacities.heap_per_param]
-base = { default = 43473984, aarch64 = 43474692 }
+base = { default = 43473984, aarch64 = 43474700 }
 params = [
     { tag = 21, default = { default = 4096, thumbv8m = 8 }, bytes_each = 218 },
     { tag = 22, default = { default = 32768, thumbv8m = 64 }, bytes_each = 1 },
@@ -242,9 +242,10 @@ required = false
 
 # in[13]: the document timeline's clock: FMP
 # `clock.time`, the time in microseconds (u64 LE), from `prism_ticker` on
-# a live display, a sink's stream time, or fixed values in a test. CSS
-# animations and transitions (`modules/common/anim.rs`) run at the time it
-# gives; while one changes what is shown, each new time draws a frame.
+# a live display (which answers `clock_ask`, out[8]), a sink's stream
+# time, or fixed values in a test. CSS animations, transitions and smooth
+# scrolls (`modules/common/anim.rs`) run at the time it gives; while one
+# changes what is shown, each new time draws a frame.
 # Unwired, the timeline stays at 0. A build without the `animations`
 # capability (`text_media`) reads nothing here. With the param `damage` set (a
 # display that keeps its frame, whose `regions` take `damage`), a frame the
@@ -416,6 +417,20 @@ content_type = "ExchangeResponse"
 required = false
 max_record = 8192
 buffer_size = 65536
+
+# out[8]: asks for the timeline's times, to `prism_ticker`'s `ask`: an
+# FMP `clock.ask` (no payload) while what is shown changes with time, one
+# for each frame, and before a frame something else asked for, which then
+# waits for the answer, so a transition it starts runs from the time it
+# starts at. A document at rest asks nothing. Unwired, the session draws a
+# frame for each time `clock` brings while one changes what is shown, and
+# any other frame at the time it has (a sink's stream time, a test's).
+[[ports]]
+name = "clock_ask"
+index = 8
+direction = "output"
+content_type = "FmpMessage"
+required = false
 
 [observability]
 exempt = "app-plane module; frame delivery is observed at the display sink"

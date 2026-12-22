@@ -131,6 +131,9 @@ struct State {
     rin: [u8; ex::RECORD_MAX],
     rout: [u8; ex::RECORD_MAX],
     outbox: ExchangeOutbox,
+    /// The answer a record `resp_out` can never carry was refused with, 0
+    /// while none was: the step that met it fails.
+    refused: i32,
     d: Driver,
 }
 
@@ -282,6 +285,30 @@ fn log(s: &State, msg: &[u8]) {
     unsafe { dev_log(&*s.syscalls, 3, msg.as_ptr(), msg.len()) };
 }
 
+/// Offer the `n`-byte record in `rout` to the requester: placed now, or
+/// held for the next step. One that can never land is recorded in
+/// `refused`, and nothing more is sent this step.
+fn send_record(s: &mut State, sys: &SyscallTable, n: usize) {
+    if s.refused != 0 {
+        return;
+    }
+    if let Err(rc) = unsafe { s.outbox.send(sys, s.resp_out, &s.rout, n) } {
+        s.refused = rc;
+    }
+}
+
+/// Place the record held for the requester: false while it is held, or
+/// when it can never land (recorded in `refused`).
+fn flush_record(s: &mut State, sys: &SyscallTable) -> bool {
+    match unsafe { s.outbox.flush(sys, s.resp_out, &s.rout) } {
+        Ok(clear) => clear,
+        Err(rc) => {
+            s.refused = rc;
+            false
+        }
+    }
+}
+
 /// Write `len` bytes of `buf` from `s.sent` to `chan`; returns whether all
 /// of it has gone.
 fn send(sys: &SyscallTable, chan: i32, buf: &[u8], sent: &mut usize) -> bool {
@@ -377,19 +404,31 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     let s = unsafe { &mut *(state as *mut State) };
     let sys = unsafe { &*s.syscalls };
     if s.resp_out >= 0 {
-        return serve(s, sys);
+        let r = serve(s, sys);
+        // A record the response port can never carry fails the step:
+        // holding it would wait for a drain that cannot help.
+        return if s.refused != 0 {
+            StepReturn::error(s.refused)
+        } else {
+            r
+        };
     }
     match s.phase {
         PH_COMPILE => {
-            if let Progress::Done(code) = s.d.step(sys) {
-                if code == CODE_UNREADABLE {
-                    log(s, b"[prism_compile] cannot read the input");
+            match s.d.step(sys) {
+                // A file's reader wakes the compile when its bytes come.
+                Progress::Waiting => return StepReturn::Continue,
+                Progress::Working => {}
+                Progress::Done(code) => {
+                    if code == CODE_UNREADABLE {
+                        log(s, b"[prism_compile] cannot read the input");
+                    }
+                    s.code = code;
+                    s.sent = 0;
+                    s.phase = PH_WRITE;
                 }
-                s.code = code;
-                s.sent = 0;
-                s.phase = PH_WRITE;
             }
-            StepReturn::Continue
+            again(sys)
         }
         PH_WRITE => {
             let c = &s.d.c;
@@ -425,6 +464,10 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
                 s.phase = PH_EXIT;
                 s.exit_sent = 0;
             }
+            // Not done: a write was refused, and its drain wakes the step.
+            if done {
+                return again(sys);
+            }
             StepReturn::Continue
         }
         PH_WARN => {
@@ -437,6 +480,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
             ) {
                 s.phase = PH_EXIT;
                 s.exit_sent = 0;
+                return again(sys);
             }
             StepReturn::Continue
         }
@@ -584,7 +628,7 @@ fn raise(s: &mut State, sys: &SyscallTable, id: ex::ExchangeId, outcome: u8, err
     )
     .unwrap_or(0);
     if n > 0 {
-        unsafe { s.outbox.send(sys, s.resp_out, &s.rout, n) };
+        send_record(s, sys, n);
     }
 }
 
@@ -682,7 +726,7 @@ fn requests(s: &mut State, sys: &SyscallTable) {
             .accept(crate::document::fixed::at(&s.rin, ..n as usize));
         if let Some((id, bytes)) = s.reqs.take_grant() {
             let k = ex::write_credit(&id, bytes, &mut s.rout).unwrap_or(0);
-            unsafe { s.outbox.send(sys, s.resp_out, &s.rout, k) };
+            send_record(s, sys, k);
         } else if let Some((id, why)) = s.reqs.take_refusal() {
             let err = if why == ex::Refuse::TooLarge {
                 front_end::error::TOO_LARGE
@@ -700,6 +744,9 @@ fn requests(s: &mut State, sys: &SyscallTable) {
             take_call(s, sys);
         }
     }
+    // The step's records ran out with more to take: the rest, unread, wake
+    // nothing.
+    unsafe { dev_wake_self(sys) };
 }
 
 /// Send the answer: its HEAD (outcome, type, length, and the first bytes),
@@ -780,7 +827,7 @@ fn send_answer(s: &mut State, sys: &SyscallTable) {
             let more = if s.sent < total { ex::flag::MORE } else { 0 };
             ex::seal_body(&id, more, k, &mut s.rout).unwrap_or(0)
         };
-        unsafe { s.outbox.send(sys, s.resp_out, &s.rout, n) };
+        send_record(s, sys, n);
         if s.sent == total {
             // Whole: the next call may come.
             s.reqs.release(0);
@@ -789,12 +836,13 @@ fn send_answer(s: &mut State, sys: &SyscallTable) {
             return;
         }
     }
+    unsafe { dev_wake_self(sys) };
 }
 
 /// A service's step: a record that waits placed, requests in, a compile's
 /// slice, its answer out.
 fn serve(s: &mut State, sys: &SyscallTable) -> StepReturn {
-    if !unsafe { s.outbox.flush(sys, s.resp_out, &s.rout) } {
+    if !flush_record(s, sys) {
         return StepReturn::Continue;
     }
     requests(s, sys);
@@ -804,6 +852,11 @@ fn serve(s: &mut State, sys: &SyscallTable) -> StepReturn {
     }
     if s.phase == PH_OPEN {
         read_open(s, sys);
+        // Read: the compile, or the refusal, goes on at once; else the
+        // file's reader wakes the step.
+        if s.phase != PH_OPEN {
+            return again(sys);
+        }
         return StepReturn::Continue;
     }
     if s.phase != PH_COMPILE {
@@ -811,8 +864,9 @@ fn serve(s: &mut State, sys: &SyscallTable) -> StepReturn {
     }
     for _ in 0..s.slice {
         match s.d.step(sys) {
-            // Its steps are the compile's own work: waiting is not.
-            Progress::Waiting => break,
+            // Its steps are the compile's own work: waiting is not, and
+            // what it waits on (a file, the front end) wakes it.
+            Progress::Waiting => return StepReturn::Continue,
             Progress::Working => {
                 s.steps += 1;
                 if s.budget > 0 && s.steps > s.budget {
@@ -829,6 +883,14 @@ fn serve(s: &mut State, sys: &SyscallTable) -> StepReturn {
             }
         }
     }
+    // Every slice did work: the compile goes on in the next step.
+    again(sys)
+}
+
+/// Step again in the next pass: work is left that no input, drain or
+/// answer wakes the module for.
+fn again(sys: &SyscallTable) -> StepReturn {
+    unsafe { dev_wake_self(sys) };
     StepReturn::Continue
 }
 

@@ -1361,7 +1361,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
                     return StepReturn::error(-1);
                 }
                 s.phase = PH_READ;
-                StepReturn::Continue
+                again(sys)
             }
             fonts::Load::Failed(_) => {
                 log(s, b"[wpt] cannot read a glyph pack `fonts` names");
@@ -1370,24 +1370,29 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
         },
         PH_READ => {
             if next_line(s) {
-                if s.line_len == 0 {
-                    return StepReturn::Continue;
+                if s.line_len > 0 {
+                    if parse_case(s) {
+                        s.detail_len = 0;
+                        s.phase = PH_CASE;
+                    } else {
+                        let line = b"not a case line";
+                        put_detail(s, &[&line[..]]);
+                        verdict(s, b'F');
+                    }
                 }
-                if parse_case(s) {
-                    s.detail_len = 0;
-                    s.phase = PH_CASE;
-                } else {
-                    let line = b"not a case line";
-                    put_detail(s, &[&line[..]]);
-                    verdict(s, b'F');
-                }
-            } else if s.hung {
+                return again(sys);
+            }
+            if s.hung {
                 s.phase = PH_SUMMARY;
+                return again(sys);
             }
             StepReturn::Continue
         }
         PH_CASE => {
-            match compare(s) {
+            let at = s.at;
+            let verdict_due = compare(s);
+            let moved = verdict_due.is_some() || s.at != at;
+            match verdict_due {
                 Some(b'D') => {
                     s.counts[0] += 1;
                     let mut b = [0u8; 10];
@@ -1406,19 +1411,30 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
                 }
                 None => {}
             }
+            // A request record the compiler's port can never carry fails
+            // the step.
+            if s.call.refused() != 0 {
+                return StepReturn::error(s.call.refused());
+            }
+            // A comparison made, or a verdict: the next goes on at once;
+            // else a file's answer is awaited.
+            if moved {
+                return again(sys);
+            }
             StepReturn::Continue
         }
         PH_DUMP => {
+            // What `out` could not hold goes on once it has gone.
             if dump(s) {
                 put_out(s, b"\n");
                 s.phase = PH_READ;
             }
-            StepReturn::Continue
+            again(sys)
         }
         PH_SUMMARY => {
             summary(s);
             s.phase = PH_EXIT;
-            StepReturn::Continue
+            again(sys)
         }
         PH_EXIT => {
             if s.exit_out >= 0 && !s.exit_sent {
@@ -1434,6 +1450,13 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
         }
         _ => StepReturn::Done,
     }
+}
+
+/// Step again in the next pass: work is left that no input, drain or
+/// answer wakes the module for.
+fn again(sys: &SyscallTable) -> StepReturn {
+    unsafe { dev_wake_self(sys) };
+    StepReturn::Continue
 }
 
 fluxor_rt::wasm_entry!();

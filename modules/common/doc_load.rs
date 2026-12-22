@@ -4,17 +4,17 @@
 //!
 //! The image is named by a path: a file on Linux, `asset://<name>` in the
 //! browser, where the bundle's asset bank serves it. A browser read can
-//! report "not yet" while the bytes arrive, so loading is a poll, retried
-//! each step until the image is whole or has failed.
+//! report "not yet" (`RETRY`) while the bytes arrive, which wakes the
+//! reader when they have: loading is a poll, called on each step until the
+//! image is whole or has failed.
 
 use super::abi::contracts::storage::fs;
+use super::abi::kernel_abi::answer;
 use super::abi::SyscallTable;
 use super::draw::fixed;
 
 pub const MAX_PATH: usize = 160;
 const CHUNK: usize = 4096;
-/// Open attempts before a missing image is reported as failed.
-const OPEN_TRIES: u32 = 2000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Load {
@@ -33,7 +33,6 @@ pub struct Loader {
     pub path_len: usize,
     fd: i32,
     len: usize,
-    tries: u32,
     state: u8,
 }
 
@@ -97,13 +96,12 @@ impl Loader {
                     0,
                 )
             };
-            if fd < 0 {
-                self.tries += 1;
-                if self.tries >= OPEN_TRIES {
-                    self.state = ST_FAILED;
-                    return Load::Failed;
-                }
+            if pending(fd) {
                 return Load::Pending;
+            }
+            if fd < 0 {
+                self.state = ST_FAILED;
+                return Load::Failed;
             }
             self.fd = fd;
             self.len = 0;
@@ -116,7 +114,7 @@ impl Loader {
                 let r = unsafe {
                     (sys.provider_call)(self.fd, fs::READ, core::ptr::null_mut(), 0, &mut probe, 1)
                 };
-                if r < 0 {
+                if pending(r) {
                     return Load::Pending;
                 }
                 return self.finish(sys, r == 0);
@@ -132,8 +130,11 @@ impl Loader {
                     want,
                 )
             };
-            if r < 0 {
+            if pending(r) {
                 return Load::Pending;
+            }
+            if r < 0 {
+                return self.finish(sys, false);
             }
             if r == 0 {
                 return self.finish(sys, self.len > 0);
@@ -162,4 +163,10 @@ impl Loader {
             Load::Failed
         }
     }
+}
+
+/// Whether an FS answer is "not yet": the provider wakes the caller when
+/// it has moved.
+fn pending(r: i32) -> bool {
+    r == answer::RETRY || r == answer::BUSY || r == answer::IN_PROGRESS
 }

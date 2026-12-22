@@ -9,6 +9,7 @@
 
 use super::abi::contracts::glyph_pack as gp;
 use super::abi::contracts::storage::fs;
+use super::abi::kernel_abi::answer;
 use super::abi::SyscallTable;
 use super::draw::Arr;
 
@@ -34,7 +35,6 @@ pub const GLYPH_FORMATS: u8 = (1 << gp::FORMAT_A1)
 fn drawable(bytes: &'static [u8]) -> Option<gp::Pack<'static>> {
     gp::Pack::parse(bytes).filter(|p| GLYPH_FORMATS & (1 << p.format) != 0)
 }
-const OPEN_TRIES: u32 = 2000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Load {
@@ -57,10 +57,9 @@ pub struct Fonts {
     cap: Arr<usize, MAX_FACES>,
     /// Each pack, parsed once it is whole.
     parsed: Arr<Option<gp::Pack<'static>>, MAX_FACES>,
-    /// Loading: which pack, its file, and attempts to open it.
+    /// Loading: which pack, and its file.
     at: usize,
     fd: i32,
-    tries: u32,
     state: u8,
 }
 
@@ -169,15 +168,13 @@ impl Fonts {
                             0,
                         )
                     };
-                    if fd < 0 {
-                        self.tries += 1;
-                        if self.tries >= OPEN_TRIES {
-                            self.state = ST_FAILED;
-                            continue;
-                        }
+                    if pending(fd) {
                         return Load::Pending;
                     }
-                    self.tries = 0;
+                    if fd < 0 {
+                        self.state = ST_FAILED;
+                        continue;
+                    }
                     self.fd = fd;
                     let mut st = [0u8; fs::stat::LEN];
                     let r = unsafe {
@@ -229,8 +226,13 @@ impl Fonts {
                             CHUNK,
                         )
                     };
-                    if r < 0 {
+                    if pending(r) {
                         return Load::Pending;
+                    }
+                    if r < 0 {
+                        self.close(sys);
+                        self.state = ST_FAILED;
+                        continue;
                     }
                     if r > 0 {
                         self.len[k] += r as usize;
@@ -282,4 +284,10 @@ impl Fonts {
     pub fn packs(&self) -> &[Option<gp::Pack<'static>>; MAX_FACES] {
         &self.parsed.0
     }
+}
+
+/// Whether an FS answer is "not yet": the provider wakes the caller when
+/// it has moved.
+fn pending(r: i32) -> bool {
+    r == answer::RETRY || r == answer::BUSY || r == answer::IN_PROGRESS
 }

@@ -83,10 +83,12 @@ cross-origin requests through the page's own origin.
   decoder, forwards the decoded audio to a sink while the element plays, and
   reports each element's state, stream time and duration back to the session.
   With no decoder wired it plays a WAV itself.
-- `prism_ticker` sends the document timeline's clock to the session on a live
+- `prism_ticker` gives the session the document timeline's time on a live
   display, for CSS animations and transitions, where no sink's stream time is
-  the authority. A tick the session has not taken is not repeated, so the
-  session's frames pace the clock and nothing queues.
+  the authority. The session asks (`clock_ask`) for each frame's time while
+  what it shows changes with time, and the ticker answers on its interval's
+  grid, so the session's frames pace the clock and nothing queues. A
+  document at rest asks nothing, and neither module is stepped.
 
 ## Serving a browser build
 

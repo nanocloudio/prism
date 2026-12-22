@@ -27,6 +27,9 @@ const BASE_MAX: usize = 720;
 const WINDOW: u32 = 16 * 1024;
 /// The longest `content-type` kept.
 const TYPE_MAX: usize = 64;
+/// How long a read the loader refused as busy waits before it asks again,
+/// ms.
+const BUSY_MS: u32 = 10;
 
 /// How the last read over the loader ended (`Net::why`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -298,8 +301,10 @@ impl Reader {
             let (data, more) = match ex::parse_response::<ex::Plain>(rec) {
                 Ok(ex::Record::Head(h)) if h.id == self.id && !self.head => {
                     if h.outcome == ex::outcome::BUSY {
-                        // Asked again next step.
+                        // The loader's slots are full, and it says nothing
+                        // when one frees: asked again after `BUSY_MS`.
                         self.asked = false;
+                        unsafe { fluxor_rt::dev_wake_in(sys, BUSY_MS * 1000) };
                         return Next::End(Got::Pending);
                     }
                     if h.outcome != ex::outcome::OK {
@@ -406,7 +411,8 @@ impl Reader {
             resp_credit: WINDOW,
             body: &[],
         };
-        let Some(n) = ex::write_request_head::<ex::Plain>(&h, &mut self.rec) else {
+        let Some(n) = ex::write_request_head::<ex::Plain>(&h, ex::PAYLOAD_MAX, &mut self.rec)
+        else {
             return false;
         };
         if unsafe { (sys.channel_write)(self.req, self.rec.as_ptr(), n) } <= 0 {

@@ -230,7 +230,8 @@ impl Probe {
             resp_credit: self.window,
             body: &[],
         };
-        let Some(n) = ex::write_request_head::<ex::Plain>(&h, &mut self.rec) else {
+        let Some(n) = ex::write_request_head::<ex::Plain>(&h, ex::PAYLOAD_MAX, &mut self.rec)
+        else {
             return false;
         };
         let sys = self.sys();
@@ -331,6 +332,10 @@ impl Probe {
                     self.end_exchange(false);
                 }
             }
+        }
+        // Sixteen records a step: the rest, unread, wake nothing.
+        if self.phase == PH_WAIT {
+            unsafe { dev_wake_self(self.sys()) };
         }
     }
 

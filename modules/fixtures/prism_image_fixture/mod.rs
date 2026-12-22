@@ -58,6 +58,9 @@ struct Fixture {
     rin: [u8; ex::RECORD_MAX],
     out: [u8; ex::RECORD_MAX],
     outbox: ExchangeOutbox,
+    /// The answer a record `resp_out` can never carry was refused with, 0
+    /// while none was: the step that met it fails.
+    refused: i32,
 }
 
 fluxor_rt::module_facts! { state: Fixture }
@@ -100,9 +103,11 @@ impl Fixture {
     }
 
     fn send(&mut self, n: usize) {
-        if n > 0 {
+        if n > 0 && self.refused == 0 {
             let sys = unsafe { &*self.syscalls };
-            unsafe { self.outbox.send(sys, self.resp_out, &self.out, n) };
+            if let Err(rc) = unsafe { self.outbox.send(sys, self.resp_out, &self.out, n) } {
+                self.refused = rc;
+            }
         }
     }
 
@@ -288,10 +293,12 @@ impl Fixture {
     }
 
     /// The fixture's bytes under the requester's credit.
-    fn answer(&mut self) {
+    /// Answer on, a chunk at a time: whether the chunks a step sends ran
+    /// out with the answer still under way.
+    fn answer(&mut self) -> bool {
         for _ in 0..STEP_CHUNKS {
             if self.phase != P_ANSWER || self.outbox.holding() || self.credit == 0 {
-                return;
+                return false;
             }
             let cap = (ex::RECORD_MAX - ex::HDR)
                 .min((self.total - self.sent) as usize)
@@ -308,7 +315,7 @@ impl Fixture {
                 )
             };
             if r == answer::RETRY {
-                return;
+                return false;
             }
             let id = self.id;
             if r <= 0 {
@@ -316,7 +323,7 @@ impl Fixture {
                 self.send(n);
                 self.close();
                 self.phase = P_IDLE;
-                return;
+                return false;
             }
             let r = r as u64;
             self.sent += r;
@@ -333,6 +340,7 @@ impl Fixture {
                 self.phase = P_IDLE;
             }
         }
+        self.phase == P_ANSWER
     }
 }
 
@@ -397,27 +405,41 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
         return StepReturn::error(-4);
     }
     let sys = unsafe { &*s.syscalls };
-    if !unsafe { s.outbox.flush(sys, s.resp_out, &s.out) } {
-        return StepReturn::Continue;
+    // A record the response port can never carry fails the step.
+    match unsafe { s.outbox.flush(sys, s.resp_out, &s.out) } {
+        Ok(true) => {}
+        Ok(false) => return StepReturn::Continue,
+        Err(rc) => return StepReturn::error(rc),
     }
+    // Eight records a step; records left unread wake nothing.
+    let mut unread = true;
     for _ in 0..8 {
         if s.held == 0 {
             let p = unsafe { (sys.channel_poll)(s.req_in, POLL_IN) };
             if p <= 0 || (p as u32 & POLL_IN) == 0 {
+                unread = false;
                 break;
             }
             let n = unsafe { (sys.channel_read)(s.req_in, s.rin.as_mut_ptr(), ex::RECORD_MAX) };
             if n <= 0 {
+                unread = false;
                 break;
             }
             s.held = n as usize;
         }
         if !s.take(s.held) {
-            // Needs the outbox: kept in `rin`, taken again next step.
+            // Needs the outbox: kept in `rin`, taken again once it drains.
+            unread = false;
             break;
         }
         s.held = 0;
     }
-    s.answer();
+    let answering = s.answer();
+    if s.refused != 0 {
+        return StepReturn::error(s.refused);
+    }
+    if unread || answering {
+        unsafe { dev_wake_self(sys) };
+    }
     StepReturn::Continue
 }

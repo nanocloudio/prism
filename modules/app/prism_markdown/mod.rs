@@ -440,7 +440,6 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     if s.phase == PH_START {
         s.judge(sys);
         s.phase = PH_SEND;
-        return StepReturn::Continue;
     }
     if s.send(sys) {
         StepReturn::Done

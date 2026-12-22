@@ -128,6 +128,8 @@ const EDIT_HTML: u32 = fnv1a32(front_end::HTML);
 const EDIT_OPEN: u32 = fnv1a32(front_end::OPEN);
 /// The document timeline's time on `clock` (`prism_ticker`).
 const CLOCK_TIME: u32 = fnv1a32(b"clock.time");
+/// An ask for the timeline's next time, on `clock_ask` (`prism_ticker`).
+const CLOCK_ASK: u32 = fnv1a32(b"clock.ask");
 #[path = "../../common/instance.rs"]
 pub mod instance;
 #[path = "../../common/media.rs"]
@@ -367,6 +369,13 @@ struct Session {
     /// boxes cover now or covered last (`rows`), up to `end_row`, as
     /// damage regions.
     clock_in: i32,
+    /// `clock_ask` (out[8]): asks the clock for a time (`ask_clock`). With
+    /// it wired, a frame waits for a time newer than the last frame's
+    /// (`fresh`), so a transition a change starts runs from the time it
+    /// starts at; `clock_asked` while an ask is unanswered.
+    clock_ask_out: i32,
+    fresh: bool,
+    clock_asked: bool,
     tick: bool,
     damage: u8,
     damaged: bool,
@@ -1036,8 +1045,10 @@ fn begin_frame(s: &mut Session) {
     s.dev_w = device_px(s.width, k);
     s.dev_h = device_px(s.height, k);
 
-    // What changes from here on asks for the next frame.
+    // What changes from here on asks for the next frame, and for a time
+    // newer than this one's.
     s.dirty = false;
+    s.fresh = false;
     s.frame_tick = s.tick;
     s.composing = instance::Composing::begin(&s.tree, &mut s.input, s.width, s.height);
     build_frame(s);
@@ -1496,6 +1507,8 @@ fn read_clock(s: &mut Session) {
         got |= ty == CLOCK_TIME && len >= 8;
     }
     if got {
+        s.fresh = true;
+        s.clock_asked = false;
         s.input.time.now = u64::from_le_bytes(b) as i64;
         if s.input.time.active {
             s.tick = !s.dirty;
@@ -1769,6 +1782,16 @@ fn read_images(s: &mut Session) {
     }
 }
 
+/// The answer a call's record was refused with (`call.rs`): the compiler's,
+/// then the decoder's; 0 while none was.
+fn calls_refused(s: &Session) -> i32 {
+    let rc = s.call.refused();
+    if rc != 0 || s.rasters.is_null() {
+        return rc;
+    }
+    unsafe { (*s.rasters).call.refused() }
+}
+
 /// A new document: an answer still coming for an image is given up, the
 /// last document's images this one names by the same URL are kept (a live
 /// edit), the rest let go, and this one's others decoded.
@@ -2036,6 +2059,9 @@ fn read_rasters(s: &mut Session) {
             r.px = ptr::null_mut();
             r.phase = R_IDLE;
             raster_log(s, k, why);
+            // Nothing is drawn for it: the next image is asked for in the
+            // next step.
+            unsafe { dev_wake_self(sys) };
         }
     }
 }
@@ -3578,6 +3604,7 @@ pub unsafe extern "C" fn module_new(
         s.actions_in = port(s, 0, 7);
         s.keys_in = port(s, 0, 9);
         s.clock_in = if anim::ON { port(s, 0, 13) } else { -1 };
+        s.clock_ask_out = if s.clock_in >= 0 { port(s, 1, 8) } else { -1 };
         if s.a11y_out >= 0 || s.text_in >= 0 || s.actions_in >= 0 {
             s.access = zeroed(
                 s,
@@ -3732,7 +3759,9 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     match s.making {
         MAKE_PAINT => paint_frame(s),
         MAKE_FINISH => finish_frame(s),
-        _ if !hashing && !s.in_frame && s.dirty && s.sink != SINK_NONE => begin_frame(s),
+        _ if !hashing && !s.in_frame && s.dirty && s.sink != SINK_NONE && timed(s) => {
+            begin_frame(s)
+        }
         _ => {}
     }
     s.tick = false;
@@ -3742,13 +3771,52 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     // `advance_frame` may finish the frame, so `in_frame` is read again.
     send_tree(s);
     let moved = s.in_frame && advance_frame(s);
+    // A call's record the compiler's or the decoder's port can never carry
+    // fails the step: holding it would wait for a drain that cannot help.
+    let refused = calls_refused(s);
+    if refused != 0 {
+        return StepReturn::error(refused);
+    }
+    ask_clock(s);
     // A frame being made is stepped again within the tick when its budget
     // allows, else at the next.
     if hashing || s.making != MAKE_NONE || (moved && s.in_frame) {
-        StepReturn::Burst
-    } else {
-        StepReturn::Continue
+        return StepReturn::Burst;
     }
+    // What waited for the frame going out goes on in the next step: a
+    // frame asked for meanwhile (one that waits for a time is stepped by
+    // the clock's answer instead), and a document image taken meanwhile.
+    // A frame held back by a full sink is stepped by its drain.
+    let frame = s.dirty && s.sink != SINK_NONE && timed(s);
+    if !s.in_frame && (frame || s.staged > 0) {
+        unsafe { dev_wake_self(&*s.syscalls) };
+    }
+    StepReturn::Continue
+}
+
+/// Whether a frame may begin at the timeline's time: always, unless the
+/// session asks a clock for its times (`clock_ask`), when only a time newer
+/// than the last frame's will do.
+fn timed(s: &Session) -> bool {
+    s.clock_ask_out < 0 || s.fresh
+}
+
+/// Ask the clock for a time when one is wanted and none is on its way: a
+/// frame waits for one (`timed`), or what is shown changes with time
+/// (`anim.rs`'s `active`) and the next frame shows it later. Nothing is
+/// asked of a document at rest, so its clock is not stepped.
+#[inline(never)]
+fn ask_clock(s: &mut Session) {
+    if s.clock_ask_out < 0 || s.clock_asked || s.fresh {
+        return;
+    }
+    let frame = s.dirty && s.sink != SINK_NONE;
+    if !frame && !s.input.time.active {
+        return;
+    }
+    let sys = unsafe { &*s.syscalls };
+    // Refused while the channel is full: its drain steps the session again.
+    s.clock_asked = unsafe { msg_write_empty(sys, s.clock_ask_out, CLOCK_ASK) } == 0;
 }
 
 fluxor_rt::wasm_entry!();

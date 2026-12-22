@@ -313,7 +313,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     match s.phase {
         PH_CASES => {
             if s.drain_one() {
-                return StepReturn::Continue;
+                return again(s.sys());
             }
             let room = BUF - s.filled;
             let ready = unsafe { (s.sys().channel_poll)(s.input, POLL_IN | POLL_HUP) };
@@ -328,7 +328,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
                 };
                 if r > 0 {
                     s.filled += r as usize;
-                    return StepReturn::Continue;
+                    return again(s.sys());
                 }
             }
             if ready & POLL_HUP != 0 && ready & POLL_IN == 0 {
@@ -336,16 +336,17 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
                 if s.filled > 0 && s.discarding == 0 {
                     s.answer(b'F', 0, 0, b"the batch ends inside a record");
                     s.filled = 0;
-                    return StepReturn::Continue;
+                    return again(s.sys());
                 }
                 s.summary();
                 s.phase = PH_SUMMARY;
+                return again(s.sys());
             }
             StepReturn::Continue
         }
         PH_SUMMARY => {
             s.phase = PH_EXIT;
-            StepReturn::Continue
+            again(s.sys())
         }
         PH_EXIT => {
             let code = 0i32.to_le_bytes();
@@ -367,6 +368,13 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
         }
         _ => StepReturn::Done,
     }
+}
+
+/// Step again in the next pass: work is left that no input, drain or
+/// answer wakes the module for.
+fn again(sys: &SyscallTable) -> StepReturn {
+    unsafe { dev_wake_self(sys) };
+    StepReturn::Continue
 }
 
 fluxor_rt::wasm_entry!();

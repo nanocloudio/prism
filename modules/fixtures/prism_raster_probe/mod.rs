@@ -643,6 +643,8 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     let sys = unsafe { &*s.syscalls };
     if !s.done {
         if !step(s) {
+            // A slice a step: the next is due at once.
+            unsafe { dev_wake_self(sys) };
             return StepReturn::Continue;
         }
         if s.timings != 0 {

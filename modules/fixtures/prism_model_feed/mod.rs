@@ -334,6 +334,11 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     read_commands(s);
     send(s);
     send_video(s);
+    // Restless, a snapshot sent makes the next: it goes at once. A write
+    // refused is retried when its channel drains.
+    if s.stale && !s.sending {
+        unsafe { dev_wake_self(&*s.syscalls) };
+    }
     StepReturn::Continue
 }
 

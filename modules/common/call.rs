@@ -29,7 +29,8 @@
 //! placed (`ExchangeOutbox`) is placed before the next is read. A provider
 //! reads its requests while it answers, so this never waits on itself.
 //! Records of exchanges that are not the call's (one it gave up) are
-//! passed by.
+//! passed by. A record the port can never carry is not held: its answer is
+//! kept (`refused`), nothing more is sent, and the module fails its step.
 //!
 //! Self-contained beside `abi` (`fluxor_abi`) and `fluxor_rt`; no pointer
 //! tables.
@@ -83,6 +84,9 @@ struct Answer {
 pub struct Call<const REC: usize> {
     rec: [u8; REC],
     out: ExchangeOutbox,
+    /// The answer a record the request port can never carry was refused
+    /// with, 0 while none was.
+    refused: i32,
     a: Answer,
 }
 
@@ -191,6 +195,42 @@ impl<const REC: usize> Call<REC> {
         !self.a.open && !self.out.holding()
     }
 
+    /// The answer a record the request port can never carry was refused
+    /// with, 0 while none was: the step that met it fails.
+    pub fn refused(&self) -> i32 {
+        self.refused
+    }
+
+    /// Offer the `n`-byte record in `rec`: true when it is away, false when
+    /// it is held for [`Call::flush`] or was refused.
+    fn send(&mut self, sys: &SyscallTable, chan: i32, n: usize) -> bool {
+        if self.refused != 0 {
+            return false;
+        }
+        match unsafe { self.out.send(sys, chan, &self.rec, n) } {
+            Ok(away) => away,
+            Err(rc) => {
+                self.refused = rc;
+                false
+            }
+        }
+    }
+
+    /// Place what waits: true when nothing does. Never true once a record
+    /// was refused, so nothing is composed behind it.
+    fn flush(&mut self, sys: &SyscallTable, chan: i32) -> bool {
+        if self.refused != 0 {
+            return false;
+        }
+        match unsafe { self.out.flush(sys, chan, &self.rec) } {
+            Ok(clear) => clear,
+            Err(rc) => {
+                self.refused = rc;
+                false
+            }
+        }
+    }
+
     /// The answer's `error` field (empty when it had none).
     pub fn error(&self) -> &[u8] {
         fixed::at(&self.a.error, ..self.a.error_len)
@@ -233,7 +273,8 @@ impl<const REC: usize> Call<REC> {
             resp_credit: room.min(u32::MAX as usize) as u32,
             body: &[],
         };
-        let Some(n) = ex::write_request_head::<ex::Plain>(&h, &mut self.rec) else {
+        let Some(n) = ex::write_request_head::<ex::Plain>(&h, ex::PAYLOAD_MAX, &mut self.rec)
+        else {
             return false;
         };
         fill(fixed::at_mut(&mut self.rec, n..n + inline));
@@ -250,14 +291,14 @@ impl<const REC: usize> Call<REC> {
             left: body_len - inline,
             credit: 0,
         };
-        unsafe { self.out.send(sys, chan, &self.rec, n + inline) };
+        self.send(sys, chan, n + inline);
         true
     }
 
     /// Place what waits, then send the request body the credit allows,
     /// `fill` writing each piece. False while a record waits.
     pub fn pump(&mut self, sys: &SyscallTable, chan: i32, mut fill: impl FnMut(&mut [u8])) -> bool {
-        if !unsafe { self.out.flush(sys, chan, &self.rec) } {
+        if !self.flush(sys, chan) {
             return false;
         }
         let room = REC.min(ex::RECORD_MAX).saturating_sub(ex::HDR);
@@ -270,7 +311,7 @@ impl<const REC: usize> Call<REC> {
             let Some(n) = ex::seal_body(&self.a.id, more, k, &mut self.rec) else {
                 return false;
             };
-            if !unsafe { self.out.send(sys, chan, &self.rec, n) } {
+            if !self.send(sys, chan, n) {
                 return false;
             }
         }
@@ -287,11 +328,11 @@ impl<const REC: usize> Call<REC> {
     /// bytes (an image's header, to size its buffer) asks for the rest.
     /// False, with nothing sent, while a record waits to be placed.
     pub fn grant(&mut self, sys: &SyscallTable, chan: i32, bytes: u32) -> bool {
-        if !unsafe { self.out.flush(sys, chan, &self.rec) } {
+        if !self.flush(sys, chan) {
             return false;
         }
         if let Some(n) = ex::write_credit(&self.a.id, bytes, &mut self.rec) {
-            unsafe { self.out.send(sys, chan, &self.rec, n) };
+            self.send(sys, chan, n);
         }
         true
     }
@@ -303,7 +344,7 @@ impl<const REC: usize> Call<REC> {
         }
         self.a.open = false;
         if let Some(n) = ex::write_abort(&self.a.id, reason, &mut self.rec) {
-            unsafe { self.out.send(sys, chan, &self.rec, n) };
+            self.send(sys, chan, n);
         }
     }
 
@@ -319,7 +360,7 @@ impl<const REC: usize> Call<REC> {
         want: &[u8],
     ) -> Event {
         loop {
-            if !unsafe { self.out.flush(sys, req, &self.rec) } {
+            if !self.flush(sys, req) {
                 return Event::None;
             }
             let p = unsafe { (sys.channel_poll)(resp, super::abi::poll::IN) };
@@ -333,7 +374,7 @@ impl<const REC: usize> Call<REC> {
             let (ev, abort) = self.a.take(fixed::at(&self.rec, ..n as usize), buf, want);
             if abort {
                 if let Some(n) = ex::write_abort(&self.a.id, ex::abort::TOO_LARGE, &mut self.rec) {
-                    unsafe { self.out.send(sys, req, &self.rec, n) };
+                    self.send(sys, req, n);
                 }
             }
             if ev != Event::None {

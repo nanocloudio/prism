@@ -815,33 +815,43 @@ impl State {
     }
 
     /// Relay what `request_in` has, a few records a step, and take a
-    /// request once whole and the last verdict is away.
-    fn relay(&mut self, sys: &SyscallTable) {
+    /// request once whole and the last verdict is away. `Err` with the
+    /// answer when a record can never be placed.
+    fn relay(&mut self, sys: &SyscallTable) -> Result<(), i32> {
         for _ in 0..STEP_RECORDS {
             if self.sent < self.total || self.outbox.holding() || self.judging {
-                return;
+                return Ok(());
             }
             if self.reqs.request(0).is_some() {
                 self.take_call(sys);
+                if !self.judging {
+                    // Its verdict is sent in the next step.
+                    unsafe { dev_wake_self(sys) };
+                    return Ok(());
+                }
                 continue;
             }
             let p = unsafe { (sys.channel_poll)(self.req_in, abi::poll::IN) };
             if p <= 0 || (p as u32 & abi::poll::IN) == 0 {
-                return;
+                return Ok(());
             }
             let n =
                 unsafe { (sys.channel_read)(self.req_in, self.rin.as_mut_ptr(), ex::RECORD_MAX) };
             if n <= 0 {
-                return;
+                return Ok(());
             }
             let n = n as usize;
             self.fwd[..n].copy_from_slice(&self.rin[..n]);
-            unsafe { self.outbox.send(sys, self.req_out, &self.fwd, n) };
+            unsafe { self.outbox.send(sys, self.req_out, &self.fwd, n) }?;
             // The compiler grants and refuses: it answers the requester.
             let _ = self.reqs.accept(&self.rin[..n]);
             let _ = self.reqs.take_grant();
             let _ = self.reqs.take_refusal();
         }
+        // The step's records ran out with more to relay: the rest, unread,
+        // wake nothing.
+        unsafe { dev_wake_self(sys) };
+        Ok(())
     }
 }
 
@@ -965,12 +975,18 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     let sys = unsafe { &*s.syscalls };
     match s.phase {
         PH_START => {
-            // The build's one document (its files may take steps).
+            // The build's one document (its files may take steps, each
+            // woken by the file's reader).
             s.judge(sys, [0; 14]);
-            if !s.judging {
-                s.phase = PH_DONE;
+            if s.judging {
+                return StepReturn::Continue;
             }
-            StepReturn::Continue
+            s.phase = PH_DONE;
+            if s.send_verdict(sys) {
+                StepReturn::Done
+            } else {
+                StepReturn::Continue
+            }
         }
         PH_DONE => {
             if s.send_verdict(sys) {
@@ -980,16 +996,21 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
             }
         }
         _ => {
-            if !unsafe { s.outbox.flush(sys, s.req_out, &s.fwd) } {
-                return StepReturn::Continue;
+            // A record the compiler's port can never carry fails the step.
+            match unsafe { s.outbox.flush(sys, s.req_out, &s.fwd) } {
+                Ok(true) => {}
+                Ok(false) => return StepReturn::Continue,
+                Err(rc) => return StepReturn::error(rc),
             }
             if s.judging {
                 let id = s.judge_id;
                 s.judge(sys, id);
             }
             s.send_verdict(sys);
-            s.relay(sys);
-            StepReturn::Continue
+            match s.relay(sys) {
+                Ok(()) => StepReturn::Continue,
+                Err(rc) => StepReturn::error(rc),
+            }
         }
     }
 }

@@ -71,9 +71,12 @@ const NONE: u8 = 0xFF;
 /// Chunks moved a step, each way: a step's work is bounded whatever the
 /// sink and the decoder take (four chunks are 42 ms of 48 kHz stereo).
 const STEP_CHUNKS: usize = 4;
-/// Steps the decoder's PCM must stay quiet after its stream ends before the
-/// element has ended (its last block may still be on the way).
-const QUIET_STEPS: u8 = 3;
+/// How long the decoder's PCM must stay quiet after its stream ends before
+/// the element has ended (its last block may still be on the way), ms.
+const QUIET_MS: u32 = 20;
+/// How often the decoder is looked at while it has not yet taken a
+/// stream's hang-up, which wakes nothing here, ms.
+const HUP_POLL_MS: u32 = 5;
 /// `media.open` flags (`document::MF_*`).
 const MF_LOOP: u8 = 2;
 const MF_MUTED: u8 = 4;
@@ -133,7 +136,14 @@ struct Player {
     /// PCM bytes sent to the sink this stream, and the time last reported.
     played: u64,
     reported: u32,
-    quiet: u8,
+    /// The stream is whole and the decoder quiet since `quiet_at`
+    /// (`dev_millis`, wrapping).
+    quiet: bool,
+    quiet_at: u32,
+    /// What the step left: a chunk budget spent with bytes still to move
+    /// (`more`), or a wait to look again after, ms (0: none).
+    more: bool,
+    again_ms: u32,
     /// No decoder: a WAV's samples are read straight from the source, this
     /// many left of its `data` chunk.
     direct: bool,
@@ -313,7 +323,7 @@ impl Player {
         self.pcm_off = 0;
         self.played = 0;
         self.reported = 0;
-        self.quiet = 0;
+        self.quiet = false;
         self.els[k].time = 0;
         self.els[k].due = true;
         if !self.open_source(k) {
@@ -519,6 +529,7 @@ impl Player {
             self.enc_len = r as usize;
             self.enc_off = 0;
         }
+        self.more = true;
     }
 
     /// Move the decoder's PCM to the sink (or drop it, for an abandoned
@@ -603,6 +614,7 @@ impl Player {
                 self.pcm[..self.pcm_len].fill(0);
             }
         }
+        self.more = true;
         moved
     }
 
@@ -616,6 +628,7 @@ impl Player {
         }
         if self.els[k].flags & MF_LOOP != 0 {
             self.start(k, true);
+            self.more = true;
             return;
         }
         self.playing = false;
@@ -646,6 +659,13 @@ impl Player {
         self.log(&m[..n + 3]);
     }
 
+    /// Wait `ms` before looking again, unless an earlier look is due.
+    fn again_in(&mut self, ms: u32) {
+        if self.again_ms == 0 || ms < self.again_ms {
+            self.again_ms = ms;
+        }
+    }
+
     fn run(&mut self) {
         if self.abort {
             // Drain what the decoder still sends of the abandoned stream.
@@ -663,7 +683,11 @@ impl Player {
                     self.want = NONE;
                     let play = self.want_play;
                     self.start(w as usize, play);
+                    // The stream it starts moves from the next step.
+                    self.more = true;
                 }
+            } else {
+                self.again_in(HUP_POLL_MS);
             }
             return;
         }
@@ -686,14 +710,43 @@ impl Player {
             }
             return;
         }
-        // Whole, taken by the decoder, and nothing more from it.
-        if self.eof && self.decoder_ready() && !moved && self.pcm_off >= self.pcm_len {
-            self.quiet += 1;
-            if self.quiet >= QUIET_STEPS {
+        // Whole, taken by the decoder, and nothing more from it for
+        // `QUIET_MS` after the last of its PCM moved.
+        let ready = self.decoder_ready();
+        if self.eof && ready && self.pcm_off >= self.pcm_len {
+            let now = unsafe { dev_millis(self.sys()) } as u32;
+            if moved || !self.quiet {
+                self.quiet = true;
+                self.quiet_at = now;
+            }
+            let quiet_for = now.wrapping_sub(self.quiet_at);
+            if quiet_for >= QUIET_MS {
+                self.quiet = false;
                 self.ended();
+            } else {
+                self.again_in(QUIET_MS - quiet_for);
             }
         } else {
-            self.quiet = 0;
+            self.quiet = false;
+            if self.eof && !ready {
+                self.again_in(HUP_POLL_MS);
+            }
+        }
+    }
+
+    /// Arm what wakes the player next: its next turn while a budget left
+    /// bytes to move, or the earliest look it asked for. Everything else
+    /// it waits on (requests, the decoder's PCM, a full output draining, a
+    /// file read under way) wakes it by itself.
+    fn arm(&mut self) {
+        let (more, again_ms) = (self.more, self.again_ms);
+        self.more = false;
+        self.again_ms = 0;
+        let sys = self.sys();
+        if more {
+            unsafe { dev_wake_self(sys) };
+        } else if again_ms > 0 {
+            unsafe { dev_wake_in(sys, again_ms * 1000) };
         }
     }
 
@@ -835,6 +888,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     s.read_requests();
     s.run();
     s.report();
+    s.arm();
     StepReturn::Continue
 }
 

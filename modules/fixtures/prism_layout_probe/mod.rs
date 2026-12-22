@@ -417,7 +417,6 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     }
     if !s.rendered {
         render(s);
-        return StepReturn::Continue;
     }
     let sys = unsafe { &*s.syscalls };
     while s.cursor < s.len {

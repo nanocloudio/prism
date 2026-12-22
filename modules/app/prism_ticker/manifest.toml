@@ -4,15 +4,24 @@ hardware_targets = ["wasm", "bcm2712", "linux"]
 [build]
 opt_level = "z"
 
-# The document timeline's clock for a live display: time is in-band, so a graph whose session runs
-# CSS animations and transitions wires this module's `clock` to the
-# session's `clock` input where no sink's stream time is the authority.
-# Every `interval_ms` (16 by default) of monotonic time it sends one FMP
-# `clock.time` message whose payload is the time since it started, in
-# microseconds (u64 LE). A tick the session has not taken yet is not
-# repeated: when the channel is full, the next tick carries the time then,
-# so the session's frames pace the clock and nothing queues. It reads no
+# The document timeline's clock for a live display: time is in-band, so a
+# graph whose session runs CSS animations, transitions or smooth scrolls
+# wires the session's `clock_ask` to this module's `ask` and its `clock` to
+# the session's `clock`, where no sink's stream time is the authority. Each
+# FMP `clock.ask` is answered with one FMP `clock.time` message whose
+# payload is the time since the ticker started, in microseconds (u64 LE):
+# at the next tick of its `interval_ms` grid (16 ms by default), or at once
+# when that tick has passed. Asks that come before the answer are one ask.
+# The session asks only while what it shows changes with time, so a
+# document at rest asks nothing and its ticker is not stepped. It reads no
 # wall clock.
+
+# in[0]: `clock.ask` messages from the session's `clock_ask`.
+[[ports]]
+name = "ask"
+direction = "input"
+content_type = "FmpMessage"
+required = true
 
 # out[0]: `clock.time` messages to the session's `clock`.
 [[ports]]
@@ -21,4 +30,4 @@ direction = "output"
 content_type = "FmpMessage"
 
 [observability]
-exempt = "app-plane module; a clock source whose ticks the session's frames show"
+exempt = "app-plane module; a clock whose answers the session's frames show"

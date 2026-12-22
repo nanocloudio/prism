@@ -218,6 +218,9 @@ struct Loader {
     syscalls: *const SyscallTable,
     req_in: i32,
     resp_out: i32,
+    /// A step's budget (records, chunks, links) ran out with work left:
+    /// the next step goes on at once (records left unread wake nothing).
+    spent: bool,
     roots: [u8; ROOTS_BYTES],
     /// Each root's `(start, end)` in `roots`.
     root_at: [(u16, u16); MAX_ROOTS],
@@ -337,6 +340,9 @@ struct Loader {
     hctl: [u8; 32],
     cbox: ExchangeOutbox,
     ctl_port: i32,
+    /// The answer a record a port can never carry was refused with, 0 while
+    /// none was: the step that met it fails.
+    refused: i32,
 }
 
 const STATE_SIZE: usize = core::mem::size_of::<Loader>();
@@ -518,6 +524,7 @@ impl Loader {
             }
             self.held_len = 0;
         }
+        self.spent = true;
     }
 
     /// Take the held record. False when it needs the outbox and the outbox
@@ -628,12 +635,63 @@ impl Loader {
 
     // --- Answers -------------------------------------------------------------
 
+    /// Latch the first refusal of a record that can never land.
+    fn latch(&mut self, rc: Result<bool, i32>) -> bool {
+        match rc {
+            Ok(clear) => clear,
+            Err(rc) => {
+                if self.refused == 0 {
+                    self.refused = rc;
+                }
+                false
+            }
+        }
+    }
+
+    /// Offer the `len`-byte record in `out` to the requester: placed now,
+    /// or held for the next step. Nothing is sent once a record was refused.
     fn send(&mut self, len: usize) {
-        if len == 0 {
+        if len == 0 || self.refused != 0 {
             return;
         }
         let sys = unsafe { &*self.syscalls };
-        unsafe { self.outbox.send(sys, self.resp_out, &self.out, len) };
+        let rc = unsafe { self.outbox.send(sys, self.resp_out, &self.out, len) };
+        self.latch(rc);
+    }
+
+    /// Place the record held for the requester; false while it is held.
+    fn flush_out(&mut self) -> bool {
+        let sys = unsafe { &*self.syscalls };
+        let rc = unsafe { self.outbox.flush(sys, self.resp_out, &self.out) };
+        self.latch(rc)
+    }
+
+    /// Offer the `len`-byte record in `dout` to the decoder: true when it is
+    /// taken, placed now or held for the next step.
+    fn send_dec(&mut self, len: usize) -> bool {
+        if len == 0 || self.refused != 0 {
+            return false;
+        }
+        let sys = unsafe { &*self.syscalls };
+        let rc = unsafe { self.dbox.send(sys, self.dec_out, &self.dout, len) };
+        self.latch(rc.map(|_| true))
+    }
+
+    /// Place the record held for the decoder; false while it is held.
+    fn flush_dec(&mut self) -> bool {
+        let sys = unsafe { &*self.syscalls };
+        let rc = unsafe { self.dbox.flush(sys, self.dec_out, &self.dout) };
+        self.latch(rc)
+    }
+
+    /// Offer the `len`-byte control record in `hctl` on `ctl_port`.
+    fn send_ctl(&mut self, len: usize) {
+        if len == 0 || self.refused != 0 {
+            return;
+        }
+        let sys = unsafe { &*self.syscalls };
+        let rc = unsafe { self.cbox.send(sys, self.ctl_port, &self.hctl, len) };
+        self.latch(rc);
     }
 
     /// Answer `id` with an error HEAD, `RAISED`. With `url`, the resolved
@@ -686,6 +744,10 @@ impl Loader {
     }
 
     fn close(&mut self) {
+        if self.phase == P_HTTP_ASK {
+            // The GET never left: it is not owed.
+            self.hbox = ExchangeOutbox::new();
+        }
         if matches!(
             self.phase,
             P_HTTP_WAIT | P_HEADER | P_HEAD | P_BODY | P_RELAY
@@ -1115,12 +1177,15 @@ impl Loader {
         let Some(n) = (if over {
             None
         } else {
-            ex::write_request_head::<http::Http>(&h, &mut self.hout)
+            ex::write_request_head::<http::Http>(&h, ex::PAYLOAD_MAX, &mut self.hout)
         }) else {
             self.fail(ex::outcome::TOO_LARGE, error::TOO_LARGE, None);
             return;
         };
-        self.hbox.hold(n);
+        if let Err(rc) = self.hbox.hold(n) {
+            self.latch(Err(rc));
+            return;
+        }
         self.hcredit = HTTP_STAGE as u64;
         self.hdone = false;
         self.hin_at = 0;
@@ -1138,7 +1203,8 @@ impl Loader {
         if !self.flush_ctl() {
             return;
         }
-        if unsafe { self.hbox.flush(sys, self.hout_port, &self.hout) } {
+        let rc = unsafe { self.hbox.flush(sys, self.hout_port, &self.hout) };
+        if self.latch(rc) {
             self.phase = P_HTTP_WAIT;
         }
     }
@@ -1147,7 +1213,8 @@ impl Loader {
     /// it is held.
     fn flush_ctl(&mut self) -> bool {
         let sys = unsafe { &*self.syscalls };
-        unsafe { self.cbox.flush(sys, self.ctl_port, &self.hctl) }
+        let rc = unsafe { self.cbox.flush(sys, self.ctl_port, &self.hctl) };
+        self.latch(rc)
     }
 
     /// Read the next record on the leg into `hin`: its length, or 0.
@@ -1222,6 +1289,7 @@ impl Loader {
             self.http_head(status, meta, body);
             return;
         }
+        self.spent = true;
     }
 
     /// Fetch's CORS check of a response's fields `m`: one
@@ -1517,8 +1585,7 @@ impl Loader {
                 }
                 let c = ex::write_credit(&self.hid, HTTP_STAGE, &mut self.hctl).unwrap_or(0);
                 self.ctl_port = self.hout_port;
-                let sys = unsafe { &*self.syscalls };
-                unsafe { self.cbox.send(sys, self.ctl_port, &self.hctl, c) };
+                self.send_ctl(c);
                 self.hcredit = HTTP_STAGE as u64;
             }
             let n = self.http_record();
@@ -1546,6 +1613,7 @@ impl Loader {
                 _ => {}
             }
         }
+        self.spent = true;
         answer::RETRY
     }
 
@@ -1598,6 +1666,7 @@ impl Loader {
                 }
             }
         }
+        self.spent = true;
     }
 
     /// The prefix `path[..end]` is a link to `link[..n]`: put the path it
@@ -1747,6 +1816,8 @@ impl Loader {
         }
         if self.header_len >= want || self.total == self.header_len as u64 {
             self.phase = P_HEAD;
+        } else {
+            self.spent = true;
         }
     }
 
@@ -1848,6 +1919,11 @@ impl Loader {
     /// the bytes as the body (`content-type` the sniffed type), its answer
     /// granted the requester's credit.
     fn call_decoder(&mut self, ty: &[u8]) {
+        // A record still held for the decoder (an abort for the exchange
+        // before) goes first: `dout` is its buffer.
+        if !self.flush_dec() {
+            return;
+        }
         // Routing by type: the first leg wired whose
         // types name this one.
         let ess = &ty[..ty.iter().position(|&b| b == b';').unwrap_or(ty.len())];
@@ -1888,7 +1964,8 @@ impl Loader {
             resp_credit: s.credit.min(u32::MAX as u64) as u32,
             body: &self.header[..inline],
         };
-        let Some(n) = ex::write_request_head::<ex::Plain>(&h, &mut self.dout) else {
+        let Some(n) = ex::write_request_head::<ex::Plain>(&h, ex::PAYLOAD_MAX, &mut self.dout)
+        else {
             self.fail(ex::outcome::TOO_LARGE, error::TOO_LARGE, None);
             return;
         };
@@ -1896,8 +1973,7 @@ impl Loader {
         self.header_sent = inline;
         self.sent = inline as u64;
         self.dcredit = 0;
-        let sys = unsafe { &*self.syscalls };
-        unsafe { self.dbox.send(sys, self.dec_out, &self.dout, n) };
+        self.send_dec(n);
         self.phase = P_RELAY;
     }
 
@@ -1907,14 +1983,16 @@ impl Loader {
         let sys = unsafe { &*self.syscalls };
         let k = self.cur;
         let id = self.slots[k].id;
-        if !unsafe { self.dbox.flush(sys, self.dec_out, &self.dout) } {
+        if !self.flush_dec() {
             return;
         }
         let credit = self.slots[k].credit.min(u32::MAX as u64) as u32;
         if credit > 0 {
             let n = ex::write_credit(&id, credit, &mut self.dout).unwrap_or(0);
-            if n > 0 && unsafe { self.dbox.send(sys, self.dec_out, &self.dout, n) } {
+            if self.send_dec(n) {
                 self.slots[k].credit -= credit as u64;
+                // What the decoder sent meanwhile is read next step.
+                self.spent = true;
             }
             return;
         }
@@ -1957,6 +2035,9 @@ impl Loader {
                 return;
             }
         }
+        if unread_after(sys, self.dec_in) {
+            self.spent = true;
+        }
         for _ in 0..STEP_CHUNKS {
             if self.dcredit == 0 || self.sent >= self.total || self.dbox.holding() {
                 return;
@@ -1975,8 +2056,9 @@ impl Loader {
                 0
             };
             let len = ex::seal_body(&id, more, n, &mut self.dout).unwrap_or(0);
-            unsafe { self.dbox.send(sys, self.dec_out, &self.dout, len) };
+            self.send_dec(len);
         }
+        self.spent = true;
     }
 
     /// Up to `cap` more of the body after `ex::HDR` in `dout` (to the
@@ -2027,7 +2109,7 @@ impl Loader {
             self.send(a);
             if to_decoder {
                 let d = ex::write_abort(&id, ex::abort::FAILED, &mut self.dout).unwrap_or(0);
-                unsafe { self.dbox.send(sys, self.dec_out, &self.dout, d) };
+                self.send_dec(d);
             }
             self.finish();
             return None;
@@ -2065,6 +2147,7 @@ impl Loader {
                 return;
             }
         }
+        self.spent = true;
     }
 
     /// Serve: bounded work on the request at hand, then the next.
@@ -2101,7 +2184,14 @@ impl Loader {
                 return;
             }
         }
+        self.spent = true;
     }
+}
+
+/// Whether `chan` still holds bytes once a step's records are read.
+fn unread_after(sys: &SyscallTable, chan: i32) -> bool {
+    let ready = unsafe { (sys.channel_poll)(chan, POLL_IN) };
+    ready > 0 && (ready as u32 & POLL_IN) != 0
 }
 
 /// Whether MIME essence `ess` is among `types` (comma-separated essences,
@@ -2208,12 +2298,19 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     }
     let s = unsafe { &mut *(state as *mut Loader) };
     if s.req_in < 0 || s.resp_out < 0 {
-        return StepReturn::Continue;
+        return StepReturn::Done;
+    }
+    s.spent = false;
+    // A record a port can never carry fails the step: holding it would wait
+    // for a drain that cannot help.
+    if !s.flush_out() {
+        return if s.refused != 0 {
+            StepReturn::error(s.refused)
+        } else {
+            StepReturn::Continue
+        };
     }
     let sys = unsafe { &*s.syscalls };
-    if !unsafe { s.outbox.flush(sys, s.resp_out, &s.out) } {
-        return StepReturn::Continue;
-    }
     s.take_records();
     s.run();
     for leg in 0..LEGS {
@@ -2232,7 +2329,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     if s.habort && s.flush_ctl() {
         let n = ex::write_abort(&s.habort_id, ex::abort::PEER_GONE, &mut s.hctl).unwrap_or(0);
         s.ctl_port = s.habort_port;
-        unsafe { s.cbox.send(sys, s.ctl_port, &s.hctl, n) };
+        s.send_ctl(n);
         s.habort = false;
     }
     // Records on a leg no exchange is reading (a closed exchange's tail)
@@ -2245,10 +2342,16 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
             }
         }
     }
-    if s.dec_abort && s.dec_out >= 0 && unsafe { s.dbox.flush(sys, s.dec_out, &s.dout) } {
+    if s.dec_abort && s.dec_out >= 0 && s.flush_dec() {
         let n = ex::write_abort(&s.dec_abort_id, ex::abort::PEER_GONE, &mut s.dout).unwrap_or(0);
-        unsafe { s.dbox.send(sys, s.dec_out, &s.dout, n) };
+        s.send_dec(n);
         s.dec_abort = false;
+    }
+    if s.refused != 0 {
+        return StepReturn::error(s.refused);
+    }
+    if s.spent {
+        unsafe { dev_wake_self(sys) };
     }
     StepReturn::Continue
 }

@@ -575,7 +575,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
             // Judge every whole line staged, while the report has room.
             while let Some(nl) = s.inbuf[..s.in_len].iter().position(|&c| c == b'\n') {
                 if s.out_len + 64 > OUT_BYTES {
-                    return StepReturn::Continue;
+                    return again(sys);
                 }
                 let mut line = [0u8; LINE_BYTES];
                 let n = nl.min(LINE_BYTES);
@@ -591,7 +591,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
                 s.in_len = 0;
                 s.counts[1] += 1;
                 put_out(s, b"F not a case line\n");
-                return StepReturn::Continue;
+                return again(sys);
             }
             let poll = unsafe { (sys.channel_poll)(s.cases_in, POLL_IN | POLL_HUP) };
             if poll > 0 {
@@ -602,7 +602,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
                         unsafe { (sys.channel_read)(s.cases_in, room.as_mut_ptr(), room.len()) };
                     if r > 0 {
                         s.in_len += r as usize;
-                        return StepReturn::Continue;
+                        return again(sys);
                     }
                 }
                 if poll & POLL_HUP != 0 {
@@ -611,6 +611,11 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
             }
             if s.hung && !has_byte(&s.inbuf[..s.in_len], b'\n') {
                 s.phase = PH_SUMMARY;
+                return again(sys);
+            }
+            // Waiting for cases; what was judged goes out first.
+            if s.out_len > 0 {
+                return again(sys);
             }
             StepReturn::Continue
         }
@@ -632,7 +637,7 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
             put_out(s, segment::UNICODE);
             put_out(s, b"\n");
             s.phase = PH_EXIT;
-            StepReturn::Continue
+            again(sys)
         }
         PH_EXIT => {
             if s.exit_out >= 0 && !s.exit_sent {
@@ -648,6 +653,13 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
         }
         _ => StepReturn::Done,
     }
+}
+
+/// Step again in the next pass: work is left that no input, drain or
+/// answer wakes the module for.
+fn again(sys: &SyscallTable) -> StepReturn {
+    unsafe { dev_wake_self(sys) };
+    StepReturn::Continue
 }
 
 fluxor_rt::wasm_entry!();

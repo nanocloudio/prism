@@ -99,6 +99,9 @@ struct Relay {
     syscalls: *const SyscallTable,
     req_in: i32,
     resp_out: i32,
+    /// A step's record budget ran out with records still to take: the
+    /// next step goes on at once (records left unread wake nothing).
+    spent: bool,
     /// The legs: `https_out`/`https_in` (index 1), `http_out`/`http_in`
     /// (index 2); negative: unwired.
     tls_out: i32,
@@ -135,6 +138,9 @@ struct Relay {
     hctl: [u8; 32],
     cbox: ExchangeOutbox,
     ctl_port: i32,
+    /// The answer a record a port can never carry was refused with, 0 while
+    /// none was: the step that met it fails.
+    refused: i32,
     /// The record read from the leg: body bytes still to forward are
     /// `hin[hin_at..hin_end]`.
     hin: [u8; ex::RECORD_MAX],
@@ -195,12 +201,45 @@ impl Relay {
         unsafe { dev_log(self.sys(), 3, msg.as_ptr(), msg.len()) };
     }
 
+    /// Latch the first refusal of a record that can never land.
+    fn latch(&mut self, rc: Result<bool, i32>) -> bool {
+        match rc {
+            Ok(clear) => clear,
+            Err(rc) => {
+                if self.refused == 0 {
+                    self.refused = rc;
+                }
+                false
+            }
+        }
+    }
+
+    /// Offer the `len`-byte record in `out` to the server: placed now, or
+    /// held for the next step. Nothing is sent once a record was refused.
     fn send(&mut self, len: usize) {
-        if len == 0 {
+        if len == 0 || self.refused != 0 {
             return;
         }
         let sys = unsafe { &*self.syscalls };
-        unsafe { self.outbox.send(sys, self.resp_out, &self.out, len) };
+        let rc = unsafe { self.outbox.send(sys, self.resp_out, &self.out, len) };
+        self.latch(rc);
+    }
+
+    /// Place the record held for the server; false while it is held.
+    fn flush_out(&mut self) -> bool {
+        let sys = unsafe { &*self.syscalls };
+        let rc = unsafe { self.outbox.flush(sys, self.resp_out, &self.out) };
+        self.latch(rc)
+    }
+
+    /// Offer the `len`-byte control record in `hctl` on `ctl_port`.
+    fn send_ctl(&mut self, len: usize) {
+        if len == 0 || self.refused != 0 {
+            return;
+        }
+        let sys = unsafe { &*self.syscalls };
+        let rc = unsafe { self.cbox.send(sys, self.ctl_port, &self.hctl, len) };
+        self.latch(rc);
     }
 
     /// Answer `id` with the relay's own status, marked `x-prism-relay` so
@@ -243,6 +282,7 @@ impl Relay {
             }
             self.held_len = 0;
         }
+        self.spent = true;
     }
 
     /// Take the held record. False when it needs the outbox and the outbox
@@ -472,12 +512,16 @@ impl Relay {
             resp_credit: WINDOW,
             body: &[],
         };
-        let Some(n) = ex::write_request_head::<http::Http>(&h, &mut self.hout) else {
+        let Some(n) = ex::write_request_head::<http::Http>(&h, ex::PAYLOAD_MAX, &mut self.hout)
+        else {
             self.slots[k].used = false;
             self.refuse(id, 414);
             return;
         };
-        self.hbox.hold(n);
+        if let Err(rc) = self.hbox.hold(n) {
+            self.latch(Err(rc));
+            return;
+        }
         self.hout_port = po;
         self.hin_port = pi;
         self.howed = 0;
@@ -491,7 +535,8 @@ impl Relay {
     /// it is held.
     fn flush_ctl(&mut self) -> bool {
         let sys = unsafe { &*self.syscalls };
-        unsafe { self.cbox.flush(sys, self.ctl_port, &self.hctl) }
+        let rc = unsafe { self.cbox.flush(sys, self.ctl_port, &self.hctl) };
+        self.latch(rc)
     }
 
     /// Place the GET, behind any control record owed on a leg.
@@ -500,7 +545,8 @@ impl Relay {
             return;
         }
         let sys = unsafe { &*self.syscalls };
-        if unsafe { self.hbox.flush(sys, self.hout_port, &self.hout) } {
+        let rc = unsafe { self.hbox.flush(sys, self.hout_port, &self.hout) };
+        if self.latch(rc) {
             self.phase = P_WAIT;
         }
     }
@@ -608,6 +654,7 @@ impl Relay {
             self.phase = P_BODY;
             return;
         }
+        self.spent = true;
     }
 
     /// The origin's body to the server, under its credit, a few records a
@@ -615,7 +662,6 @@ impl Relay {
     fn body(&mut self) {
         let k = self.cur;
         let id = self.slots[k].id;
-        let sys = unsafe { &*self.syscalls };
         for _ in 0..STEP_RECORDS {
             if self.outbox.holding() {
                 return;
@@ -650,7 +696,7 @@ impl Relay {
             if self.howed >= STAGE && self.flush_ctl() {
                 let c = ex::write_credit(&self.hid, self.howed as u32, &mut self.hctl).unwrap_or(0);
                 self.ctl_port = self.hout_port;
-                unsafe { self.cbox.send(sys, self.ctl_port, &self.hctl, c) };
+                self.send_ctl(c);
                 self.howed = 0;
             }
             let n = self.leg_record();
@@ -678,6 +724,7 @@ impl Relay {
                 _ => {}
             }
         }
+        self.spent = true;
     }
 
     /// The origin's body cut short: the server's exchange aborted.
@@ -711,6 +758,7 @@ impl Relay {
                 return;
             }
         }
+        self.spent = true;
     }
 }
 
@@ -787,20 +835,30 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     }
     let s = unsafe { &mut *(state as *mut Relay) };
     if s.req_in < 0 || s.resp_out < 0 {
-        return StepReturn::Continue;
+        return StepReturn::Done;
     }
-    let sys = unsafe { &*s.syscalls };
-    if !unsafe { s.outbox.flush(sys, s.resp_out, &s.out) } {
-        return StepReturn::Continue;
+    s.spent = false;
+    // A record a port can never carry fails the step: holding it would wait
+    // for a drain that cannot help.
+    if !s.flush_out() {
+        return if s.refused != 0 {
+            StepReturn::error(s.refused)
+        } else {
+            StepReturn::Continue
+        };
     }
     s.take_records();
     s.run();
     if s.habort && s.flush_ctl() {
         let n = ex::write_abort(&s.habort_id, ex::abort::PEER_GONE, &mut s.hctl).unwrap_or(0);
         s.ctl_port = s.habort_port;
-        unsafe { s.cbox.send(sys, s.ctl_port, &s.hctl, n) };
+        s.send_ctl(n);
         s.habort = false;
     }
+    if s.refused != 0 {
+        return StepReturn::error(s.refused);
+    }
+    let sys = unsafe { &*s.syscalls };
     // Records on a leg no exchange is reading (a closed exchange's tail)
     // are passed by.
     for port in [s.tls_in, s.plain_in] {
@@ -810,6 +868,9 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
                 break;
             }
         }
+    }
+    if s.spent {
+        unsafe { dev_wake_self(sys) };
     }
     StepReturn::Continue
 }

@@ -133,7 +133,11 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
         return StepReturn::Done;
     }
     let now = unsafe { dev_micros(sys) };
-    if now.saturating_sub(s.start) < s.after_ms as u64 * 1000 {
+    let after = s.after_ms as u64 * 1000;
+    let waited = now.saturating_sub(s.start);
+    if waited < after {
+        let wait = (after - waited).min(u32::MAX as u64) as u32;
+        unsafe { dev_wake_in(sys, wait) };
         return StepReturn::Continue;
     }
     let sent = if s.path_len > 0 {
@@ -144,8 +148,12 @@ pub unsafe extern "C" fn module_step(state: *mut c_void) -> StepReturn {
     } else {
         unsafe { msg_write(sys, s.out, MSG_STYLE, s.css.as_ptr(), s.css_len as u16) }
     };
-    if sent < 0 {
+    if sent == abi::answer::RETRY {
+        // The channel is full: its drain steps the feed again.
         return StepReturn::Continue;
+    }
+    if sent < 0 {
+        return StepReturn::error(sent);
     }
     s.sent = true;
     StepReturn::Done
